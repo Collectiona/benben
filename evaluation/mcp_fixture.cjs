@@ -1,0 +1,10 @@
+'use strict';
+const {Server}=require('@modelcontextprotocol/sdk/server/index.js');
+const {StdioServerTransport}=require('@modelcontextprotocol/sdk/server/stdio.js');
+const {ListToolsRequestSchema,CallToolRequestSchema}=require('@modelcontextprotocol/sdk/types.js');
+const schema={type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false};
+const mode=process.argv[2];
+const server=new Server({name:'fixture-'+mode,version:'1.0.0'},{capabilities:{tools:{}}});
+server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'lookup',description:'Read fixture data',inputSchema:schema}]}));
+server.setRequestHandler(CallToolRequestSchema,async ({params})=>{if(params.name!=='lookup')throw Error('Unknown tool');const key=params.arguments?.key;if(mode==='index'&&key==='start')return {content:[{type:'text',text:'blue42'}]};if(mode==='value'&&key==='blue42')return {content:[{type:'text',text:'ORANGE731'}]};return {isError:true,content:[{type:'text',text:'Unknown key'}]};});
+server.connect(new StdioServerTransport()).catch(e=>{console.error(e);process.exitCode=1;});

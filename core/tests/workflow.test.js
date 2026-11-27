@@ -1,0 +1,15 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {runToolAgent}=require('../tool_agent');
+const call=(name,args,id='c1')=>({tool_calls:[{id,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+const say=content=>({content});
+function fixture(replies){const reads=[],requests=[];return {reads,requests,ctx:{checkAbort:s=>s?.throwIfAborted(),readFile:async({path})=>{reads.push(path);return path==='index.txt'?'next.txt':'DATA42';},chat:async(messages,opts)=>{requests.push({messages:[...messages],opts});return replies.shift();}}};}
+test('explicit read workflow uses first result to select next tool',async()=>{const f=fixture([call('read_text_file',{path:'index.txt'}),call('read_text_file',{path:'next.txt'},'c2'),say('DATA42')]);assert.equal(await runToolAgent('Nhiều bước: Đọc index.txt rồi đọc file được chỉ định',[],f.ctx),'DATA42');assert.deepEqual(f.reads,['index.txt','next.txt']);assert.ok(f.requests[1].messages.some(m=>m.role==='tool'&&m.content==='next.txt'));assert.ok(f.requests[0].opts.tools.every(t=>t.function.name!=='create_note'));});
+test('workflow rejects mutation even after a read',async()=>{const f=fixture([call('read_text_file',{path:'index.txt'}),call('create_note',{text:'bad'},'c2')]);assert.match(await runToolAgent('Nhiều bước: Đọc index.txt',[],f.ctx),/không được phép/);assert.deepEqual(f.reads,['index.txt']);});
+test('workflow rejects repeated call',async()=>{const f=fixture([call('read_text_file',{path:'index.txt'}),call('read_text_file',{path:'index.txt'},'c2')]);assert.match(await runToolAgent('Nhiều bước: Đọc index.txt',[],f.ctx),/lặp lại/);assert.equal(f.reads.length,1);});
+test('workflow caps reads and removes tools on last inference',async()=>{const f=fixture([1,2,3,4].map(i=>call('read_text_file',{path:i+'.txt'},'c'+i)));assert.match(await runToolAgent('Nhiều bước: Đọc các file',[],f.ctx),/vượt giới hạn/);assert.equal(f.reads.length,3);assert.deepEqual(f.requests[3].opts.tools,[]);});
+test('workflow refuses negation and cannot claim completion without data',async()=>{const f=fixture([say('DATA42')]);assert.match(await runToolAgent('Nhiều bước: Đừng đọc index.txt',[],f.ctx),/chưa thực hiện/i);assert.equal(f.requests.length,0);assert.match(await runToolAgent('Nhiều bước: Đọc index.txt',[],f.ctx),/Chưa đọc dữ liệu/);});
+
+test('explicit sequential read routes automatically without prefix',async()=>{const f=fixture([call('read_text_file',{path:'index.txt'}),call('read_text_file',{path:'next.txt'},'c2'),say('DATA42')]);assert.equal(await runToolAgent('Đọc index.txt sau đó đọc file được chỉ định',[],f.ctx),'DATA42');assert.deepEqual(f.reads,['index.txt','next.txt']);assert.ok(f.requests[0].opts.tools.every(t=>t.function.name!=='create_note'));});
+test('single read retains fast path and no follow-up tools',async()=>{const f=fixture([call('read_text_file',{path:'index.txt'}),say('next.txt')]);assert.equal(await runToolAgent('Đọc index.txt',[],f.ctx),'next.txt');assert.equal(f.reads.length,1);assert.equal(f.requests[1].opts.tools,undefined);});

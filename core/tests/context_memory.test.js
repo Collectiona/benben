@@ -1,0 +1,29 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {recentHistory,boundedEvidence}=require('../context_budget');
+const {createMemoryService}=require('../memory_service');
+const {createConfig}=require('../../config/runtime');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const crypto=require('node:crypto');
+function service(root,extra={}) {return createMemoryService({CONFIG:createConfig(root,{}),fs,path,stripJarvisPrefix:s=>s,normalizeText:s=>s.toLowerCase(),keywordScore:(q,t)=>t.includes(q)?1:0,cosine:(a,b)=>a[0]*b[0]+a[1]*b[1],textHash:t=>crypto.createHash('sha256').update(t).digest('hex'),...extra});}
+test('context keeps recent complete turns and never splits an old turn',()=>{
+ const h=[{role:'user',content:'x'.repeat(100)},{role:'assistant',content:'old'},{role:'user',content:'new'},{role:'assistant',content:'ok'}];
+ assert.deepEqual(recentHistory(h,{maxChars:5}),h.slice(-2));assert.deepEqual(recentHistory(h,{maxChars:4}),[]);
+});
+test('evidence budget preserves complete records and source correspondence',()=>{
+ const hits=[{file:'a',text:'x'.repeat(500)},{file:'b',text:'fact'}];assert.deepEqual(boundedEvidence(hits,100),hits.slice(1));
+});
+test('ranking deduplicates repeated facts before top K',()=>{
+ const s=service('root');const hits=s.rankEntries('Polaris',[{text:'Polaris code',file:'a'},{text:'Polaris code',file:'b'},{text:'Polaris color',file:'c'}],null);assert.equal(hits.length,2);
+});
+test('retrieval reads injected files, caches identical vectors once and handles missing evidence',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-memory-'));fs.mkdirSync(path.join(root,'memory'));let docs=0;
+ try {const s=service(root,{readMemoryFile:async p=>p.endsWith('projects.md')?'# Test\n- Polaris code\n- Polaris code\n- Amber color': '',embedTexts:async (texts,prefix)=>{if(prefix.includes('document'))docs+=texts.length;return texts.map(t=>t.includes('Polaris')?[1,0]:[0,1]);}});
+ assert.equal((await s.searchMemory('Polaris')).length,1);assert.equal(docs,2);await s.searchMemory('Polaris');assert.equal(docs,2);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('follow-up answer receives contextual query and bounded evidence',async()=>{
+ let messages;const s=service('root',{chat:async m=>{messages=m;return {content:'ABC'}},cleanAnswer:s=>s});
+ const a=await s.answerFromMemory('Còn mã?', [{file:'a.md',text:'Polaris code ABC'},{file:'b.md',text:'x'.repeat(9000)}],[{role:'user',content:'Polaris'}]);assert.match(messages.at(-1).content,/Polaris/);assert.match(a,/a\.md/);assert.doesNotMatch(a,/b\.md/);
+});

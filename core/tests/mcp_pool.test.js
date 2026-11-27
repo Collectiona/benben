@@ -1,0 +1,12 @@
+'use strict';
+const {test}=require('node:test');const assert=require('node:assert/strict');
+const {createMcpPool,validateConfig}=require('../mcp_pool');const {createRegistry}=require('../tool_registry');
+const schema={type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false};
+const approval={name:'lookup',description:'Read a fixture key',schema,readOnly:true};
+const server=(id,enabled=true)=>({id,enabled,command:'fixture',args:[],tools:[approval]});
+const tool={name:'lookup',inputSchema:schema};
+function fixture(){const started=[],closed=[],calls=[];const pool=createMcpPool({connect:async s=>{started.push(s.id);if(s.id==='broken')throw Error('offline');return {list:async()=>[s.id==='changed'?{...tool,inputSchema:{...schema,required:[]}}:tool,{name:'unapproved',inputSchema:schema}],call:async(n,a)=>{calls.push([s.id,n,a]);return {content:[{type:'text',text:s.id+':'+a.key}]};},close:async()=>{closed.push(s.id);}};}});return {pool,started,closed,calls};}
+test('MCP namespaces isolate same tool name and disabled server never starts',async()=>{const {pool,started,closed,calls}=fixture();await pool.start({servers:[server('one'),server('two'),server('off',false)]});assert.deepEqual(started,['one','two']);const r=createRegistry({extraMcpCapabilities:pool.capabilities()});const e=r.resolve({function:{name:'two__lookup',arguments:'{"key":"abc"}'}});assert.equal(await e.execute(e.args),'two:abc');assert.deepEqual(calls,[['two','lookup',{key:'abc'}]]);assert.equal(r.resolve({function:{name:'one__unapproved',arguments:'{"key":"x"}'}}),null);await pool.close();assert.deepEqual(closed,['one','two']);await assert.rejects(e.execute(e.args),/not permitted/);});
+test('MCP discovery mismatch and offline server are isolated',async()=>{const {pool}=fixture();await pool.start({servers:[server('broken'),server('changed'),server('good')]});assert.deepEqual(pool.capabilities().map(t=>t.name),['good__lookup']);await pool.close();});
+test('MCP policy rejects write approvals and duplicate IDs',()=>{assert.throws(()=>validateConfig({servers:[server('one'),server('one')]}));assert.throws(()=>validateConfig({servers:[{...server('one'),tools:[{...approval,readOnly:false}]}]}));});
+test('MCP direct call rejects invalid args and aborted signal',async()=>{const {pool,calls}=fixture();await pool.start({servers:[server('one')]});const t=pool.capabilities()[0];await assert.rejects(t.execute({key:4}));await assert.rejects(t.execute({key:'abc'},AbortSignal.abort()));assert.equal(calls.length,0);await pool.close();});

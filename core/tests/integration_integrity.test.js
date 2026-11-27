@@ -1,0 +1,28 @@
+'use strict';
+const {test,mock}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {copyCore,hashCore}=require('../../evaluation/isolated_core.cjs');
+const {createMemoryService}=require('../memory_service');
+const {createConfig}=require('../../config/runtime');
+const {createLocalModelAdapter}=require('../../adapters/local_model');
+const temporary=()=>fs.mkdtempSync(path.join(os.tmpdir(),'ben-integrity-'));
+test('isolated core includes transitive local dependencies, excludes tests and preserves hashes',()=>{
+ const dir=temporary(),root=path.resolve(__dirname,'../..');try{copyCore(root,dir);assert.deepEqual(hashCore(dir),hashCore(root));assert.equal(fs.existsSync(path.join(dir,'core/tests')),false);assert.equal(typeof require(path.join(dir,'core/tool_agent.js')).runToolAgent,'function');}finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+function fixture(root,extra={}){
+ const store=new Map([['memory/MEMORY_RULES.md','rules']]);
+ const s=createMemoryService({CONFIG:createConfig(root,{}),fs,path,normalizeText:t=>t.toLowerCase(),textHash:t=>crypto.createHash('sha256').update(t).digest('hex'),cosine:()=>0,keywordScore:()=>1,readMemoryFile:async p=>store.get(p)||'',hasMcpTool:n=>n==='append_file',callMcp:async(n,{path:p,content,edits})=>{if(n==='append_file')store.set(p,(store.get(p)||'')+content);else if(n==='write_file')store.set(p,content);else if(n==='edit_file'){let t=store.get(p);for(const e of edits)t=t.replace(e.oldText,e.newText);store.set(p,t);}else throw Error(n);},embedTexts:async texts=>texts.map(()=>[1,0]),...extra});return {s,store};
+}
+test('concurrent approved memory writes preserve both entries, index and audit trail',async()=>{
+ const root=temporary();fs.mkdirSync(path.join(root,'memory'));try{const {s,store}=fixture(root);const items=['Polaris blue','Harbor green'].map(text=>({text,file:'projects.md',status:'new'}));const result=await Promise.all(items.map(i=>s.commit([i])));assert.ok(result.every(r=>!r.includes('Cảnh báo')&&!r.includes('chưa')));for(const i of items){assert.ok(store.get('memory/projects.md').includes(i.text));assert.ok(store.get('memory/memory_index.md').includes(i.text));}assert.equal(store.get('memory/change_history.jsonl').trim().split('\n').length,2);await s.commit([items[0]]);assert.equal(store.get('memory/change_history.jsonl').trim().split('\n').length,2);}finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('memory commit rejects unknown file and multiline entry',async()=>{const root=temporary();try{const {s,store}=fixture(root);for(const item of [{file:'../outside.md',text:'hello'},{file:'projects.md',text:'line\n- extra'}])assert.match(await s.commit([{...item,status:'new'}]),/không hợp lệ/);assert.equal(store.size,1);}finally{fs.rmSync(root,{recursive:true,force:true});}});
+test('concurrent retrieval reuses document embeddings and writes valid cache',async()=>{const root=temporary();fs.mkdirSync(path.join(root,'memory'));let docs=0;try{const {s,store}=fixture(root,{embedTexts:async (texts,prefix)=>{if(prefix.includes('document'))docs+=texts.length;return texts.map(()=>[1,0]);}});store.set('memory/projects.md','- Polaris blue');await Promise.all([s.searchMemory('Polaris'),s.searchMemory('Polaris')]);assert.equal(docs,1);assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(root,'memory/.embeddings.json'),'utf8')).vectors).length,1);}finally{fs.rmSync(root,{recursive:true,force:true});}});
+test('adapter rejects duplicate embedding indices and malformed vectors',async()=>{const config=createConfig('root',{});let data;const f=mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>({data})}));try{const a=createLocalModelAdapter(config,{});data=[{index:0,embedding:[1]},{index:0,embedding:[2]}];await assert.rejects(a.embedTexts(['a','b'],''),/index/);data=[{index:0,embedding:[null]}];await assert.rejects(a.embedTexts(['a'],''),/vector/);}finally{f.mock.restore();}});
+
+test('generic semantic memory update requires review and replaces only the unchanged approved entry',async()=>{
+ const root=temporary();fs.mkdirSync(path.join(root,'memory'));try{const {s,store}=fixture(root,{cosine:()=>1,chat:async()=>({content:'{"relation":"conflict"}'}),parseJsonObject:JSON.parse});store.set('memory/preferences.md','- Favorite notebook color blue\n');store.set('memory/memory_index.md','- memory/preferences.md: Favorite notebook color blue\n');const reply=await s.handleExplicitWrite('Favorite notebook color green');assert.match(reply,/thay bằng/);assert.match(store.get('memory/preferences.md'),/blue/);const pending=s.getPending();assert.equal(pending[0].updateKind,'semantic');assert.equal(pending[0].file,'preferences.md');const result=await s.commit(pending);assert.match(result,/Đã cập nhật/);assert.match(store.get('memory/preferences.md'),/green/);assert.doesNotMatch(store.get('memory/preferences.md'),/blue/);assert.match(store.get('memory/memory_index.md'),/green/);assert.match(await s.commit(pending),/chưa cập nhật/); }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('multiple possible semantic conflicts never create an automatic replacement',async()=>{
+ const root=temporary();fs.mkdirSync(path.join(root,'memory'));try{const {s,store}=fixture(root,{cosine:()=>1,chat:async()=>({content:'{"relation":"conflict"}'}),parseJsonObject:JSON.parse});store.set('memory/preferences.md','- Color blue\n- Color red\n');assert.match(await s.handleExplicitWrite('Color green'),/chưa ghi/i);assert.equal(s.getPending().length,0);assert.doesNotMatch(store.get('memory/preferences.md'),/green/);}finally{fs.rmSync(root,{recursive:true,force:true});}
+});

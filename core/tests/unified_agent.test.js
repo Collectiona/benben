@@ -1,0 +1,151 @@
+'use strict';
+const {test,mock}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const Module=require('node:module');
+const {EventEmitter}=require('node:events');
+const cp=require('node:child_process');
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-unified-'));
+process.env.JARVIS_PROJECT_DIR=root;
+process.env.JARVIS_LM_CHAT_URL='http://127.0.0.1:1234/v1/chat/completions';
+process.env.JARVIS_LLM_MODEL='qwen3-4b';
+// Stub only the external MCP constructor (not used in these desktop tests),
+// the model HTTP response and Windows subprocesses. Actual runAgent/chat and
+// desktop filesystem code are used; no real model or desktop is claimed.
+const originalLoad=Module._load;
+const shim=mock.method(Module,'_load',function(name,...args){
+  if(name==='@modelcontextprotocol/sdk/client/index.js') return {Client:class{}};
+  if(name==='@modelcontextprotocol/sdk/client/stdio.js') return {StdioClientTransport:class{}};
+  return originalLoad.call(this,name,...args);
+});
+const launches=[];
+mock.method(cp,'spawn',(exe,args)=>{
+  const ch=new EventEmitter(); ch.stderr=new EventEmitter(); ch.stdin=new EventEmitter(); ch.unref=()=>{};
+  const row={exe,args}; launches.push(row);
+  ch.stdin.end=text=>{row.text=text;queueMicrotask(()=>ch.emit('close',0));};
+  queueMicrotask(()=>{ch.emit('spawn');if(exe==='powershell.exe'&&!args.join(' ').includes('Set-Clipboard'))ch.emit('close',0);});
+  return ch;
+});
+const {runAgent}=require('../../jarvis_v7');
+const {createRegistry}=require('../tool_registry');
+const {runToolAgent}=require('../tool_agent');
+shim.mock.restore();
+let response, requests=[];
+mock.method(globalThis,'fetch',async(url,opts)=>{
+  const body=JSON.parse(opts.body); requests.push({url,body});
+  const message=typeof response==='function'?await response(body):response;
+  return {ok:true,json:async()=>({choices:[{message,finish_reason:message.tool_calls?.length?'tool_calls':'stop'}]})};
+});
+const call=(name,args)=>({type:'function',id:'unit-test-call',function:{name,arguments:JSON.stringify(args)}});
+const tool=(name,args)=>({role:'assistant',content:'',tool_calls:[call(name,args)]});
+const say=content=>({role:'assistant',content,tool_calls:[]});
+function reset(r){response=r;requests=[];launches.length=0;}
+function files(){const dir=path.join(root,'notes');return fs.existsSync(dir)?fs.readdirSync(dir).map(f=>fs.readFileSync(path.join(dir,f),'utf8')):[];}
+test('actual runAgent and chat(): flexible app request shares same tool payload for chat and voice',async()=>{
+  reset(tool('open_app',{app:'notepad'}));
+  assert.equal(await runAgent('Ben, bật Notepad giúp tôi',[],false),'Đã gửi lệnh mở notepad.');
+  assert.equal(await runAgent('Ben, bật Notepad giúp tôi',[],true,()=>assert.fail('Unverified output streamed')),'Đã gửi lệnh mở notepad.');
+  assert.equal(launches.filter(x=>x.exe==='notepad.exe').length,2);
+  assert.equal(requests.length,2); assert.deepEqual(requests[0].body,requests[1].body);
+  assert.equal(requests[0].body.chat_template_kwargs.enable_thinking,false);
+  assert.equal(requests[0].body.tool_choice,'auto');
+  assert.ok(requests[0].body.tools.some(t=>t.function.name==='get_time'));
+});
+test('actual note file written by semantic call, no Notepad launch',async()=>{
+  reset(tool('create_note',{text:'Hôm nay đi học'}));
+  assert.equal(await runAgent('Lưu cho tôi một ghi chú: hôm nay đi học',[],true),'Đã lưu ghi chú.');
+  assert.ok(files().includes('hôm nay đi học')); assert.equal(launches.length,0);assert.equal(requests.length,1);
+});
+test('opening a saved note does not go through memory retrieval',async()=>{
+  reset(tool('open_note',{}));
+  assert.equal(await runAgent('Cho tôi xem ghi chú đã lưu',[],true),'Đã gửi lệnh mở ghi chú mới nhất.');
+  assert.equal(launches[0].exe,'notepad.exe');
+  assert.ok(fs.readFileSync(launches[0].args[0],'utf8').includes('hôm nay đi học'));
+});
+test('clipboard call forwards exact user text',async()=>{
+  reset(tool('copy_text',{text:'Xin chào'}));
+  assert.equal(await runAgent('Sao chép đoạn văn bản xin chào',[],true),'Đã sao chép vào clipboard.');
+  assert.equal(launches[0].text,'xin chào');
+});
+test('no call means no fallback or fake success on action request',async()=>{
+  reset(say('Ben đã lưu ghi chú thành công.')); const before=files();
+  assert.match(await runAgent('Lưu cho tôi một ghi chú: không tồn tại',[],true),/chưa thực hiện/i);
+  assert.deepEqual(files(),before); assert.equal(requests.length,1);
+});
+test('no-call claim on a casual utterance is blocked',async()=>{
+  reset(say('Ben ghi nhớ: Hôm nay trời đẹp.')); const before=files();
+  assert.match(await runAgent('Hôm nay trời đẹp.',[],true),/chưa thực hiện/i);
+  assert.deepEqual(files(),before);assert.equal(requests.length,1);
+});
+test('ordinary conversation retains actual no-tool answer',async()=>{
+  reset(say('Chào cậu chủ!'));assert.equal(await runAgent('Xin chào',[],false),'Chào cậu chủ!');assert.equal(requests.length,1);assert.equal(launches.length,0);
+});
+test('explicit negation blocks even a wrong model call',async()=>{
+  reset(tool('open_app',{app:'paint'}));assert.match(await runAgent('Đừng mở Paint',[],true),/chưa thực hiện/i);assert.equal(launches.length,0);
+});
+test('information question blocks even a wrong model call',async()=>{
+  reset(tool('open_app',{app:'notepad'}));assert.match(await runAgent('Notepad có tác dụng gì?',[],true),/chưa thực hiện/i);assert.equal(launches.length,0);
+});
+test('unknown app and unregistered tool cannot execute',async()=>{
+  reset(tool('open_app',{app:'cmd'}));assert.match(await runAgent('Mở CMD',[],true),/không hợp lệ|chưa được cấp quyền/i);
+  reset(tool('shell',{command:'x'}));assert.match(await runAgent('Mở ứng dụng',[],true),/không hợp lệ|chưa được cấp quyền/i);assert.equal(launches.length,0);
+});
+test('note contents invented by model are rejected',async()=>{
+  reset(tool('create_note',{text:'Nội dung không được yêu cầu'}));const before=files();
+  assert.match(await runAgent('Lưu cho tôi một ghi chú',[],true),/chưa thực hiện/i);assert.deepEqual(files(),before);
+});
+test('aborted turn does not call model or tool',async()=>{
+  reset(tool('open_app',{app:'notepad'})); const ac=new AbortController();ac.abort();
+  await assert.rejects(runAgent('Mở Notepad',[],true,null,ac.signal),{name:'AbortError'});assert.equal(requests.length,0);assert.equal(launches.length,0);
+});
+test('shared registry provides existing clock and file capability schemas only when available',()=>{
+  const reg=createRegistry({getTime:()=>({}),readFile:()=>'',listDirectory:()=>'',writeFile:()=>''});
+  assert.deepEqual(reg.tools.map(t=>t.function.name),['open_app','open_note','create_note','copy_text','get_time','read_text_file','list_directory','write_file']);
+  assert.equal(reg.resolve(call('write_file',{path:'a.txt',content:'x',extra:true})),null);
+  assert.equal(reg.resolve(call('write_file',{path:'a.txt',content:'x'})).readOnly,false);
+  assert.equal(reg.resolve(call('read_text_file',{path:'a.txt'})).readOnly,true);
+});
+test('clock uses actual local tool result and no second inference',async()=>{
+  reset(tool('get_time',{}));assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);assert.equal(requests.length,1);
+});
+test('unified read-only tool result is passed back to model without tool access',async()=>{
+  const calls=[];const context={checkAbort:s=>s?.throwIfAborted(),readFile:async()=> 'DATA_TEST',chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?tool('read_text_file',{path:'a.txt'}):say('Nội dung: DATA_TEST');}};
+  assert.equal(await runToolAgent('Đọc file a.txt',[],context),'Nội dung: DATA_TEST');assert.equal(calls.length,2);assert.equal(calls[1].opts.tools,undefined);assert.equal(calls[1].messages.at(-1).content,'DATA_TEST');
+});
+test.after(()=>{fs.rmSync(root,{recursive:true,force:true});mock.restoreAll();});
+
+ test('context-isolated retry executes a valid tool once',async()=>{
+  const history=[{role:'user',content:'Xin chào'},{role:'assistant',content:'Chào cậu chủ'}];
+  reset(body=>body.messages.length>2?say('Tôi chưa rõ'):tool('create_note',{text:'retry-marker'}));
+  assert.equal(await runAgent('Lưu cho tôi một ghi chú: retry-marker',history,false),'Đã lưu ghi chú.');
+  assert.equal(requests.length,2); assert.equal(requests[1].body.messages.length,2);
+  assert.equal(requests[1].body.tool_choice,'auto'); assert.equal(files().filter(x=>x==='retry-marker').length,1);
+ });
+ test('retry does not force a tool or execute fabricated payload',async()=>{
+  const history=[{role:'user',content:'Xin chào'}];
+  reset(body=>body.messages.length>2?say('Tôi chưa rõ'):tool('create_note',{text:'invented payload'}));
+  const before=files(); assert.match(await runAgent('Lưu ghi chú: actual payload',history,false),/chưa thực hiện/i);
+  assert.equal(requests.length,2); assert.deepEqual(files(),before);
+ });
+ test('negation and ordinary conversation never retry',async()=>{
+  const history=[{role:'user',content:'Xin chào'}];
+  for(const input of ['Đừng mở Notepad','Xin chào']){
+   reset(say('Tôi hiểu.')); await runAgent(input,history,false); assert.equal(requests.length,1); assert.equal(launches.length,0);
+  }
+ });
+test('actual runAgent routes approved task through verified local file executor, without inference during execution',async()=>{
+  fs.writeFileSync(path.join(root,'task-fixture.txt'),'source content');
+  reset(say(JSON.stringify([{op:'read',path:'task-fixture.txt'},{op:'create',name:'task-result.txt',from:1}])));
+  const preview=await runAgent('Tác vụ: Đọc task-fixture.txt rồi sao chép nguyên vào task-result.txt',[],false);
+  const approval=preview.match(/Xác nhận tác vụ [a-f0-9]{16}/)?.[0];assert.ok(approval,preview);
+  const output=path.join(root,'task_outputs','task-result.txt');assert.equal(fs.existsSync(output),false);
+  assert.equal(requests.length,1);assert.equal(requests[0].body.tools,undefined);
+  assert.match(await runAgent(approval,[],false),/hoàn tất 2\/2/);assert.equal(fs.readFileSync(output,'utf8'),'source content');assert.equal(requests.length,1);
+});
+test('ordinary turn clears pending task, cannot confirm stale authorization',async()=>{
+ reset(say('Xin chào'));const preview=await runAgent('Tác vụ: [{"op":"read","path":"task-fixture.txt"},{"op":"create","name":"stale.txt","from":1}]',[],false);
+ const approval=preview.match(/Xác nhận tác vụ [a-f0-9]{16}/)?.[0];assert.ok(approval);
+ await runAgent('Xin chào',[],false);assert.match(await runAgent(approval,[],false),/Không có kế hoạch/);assert.equal(fs.existsSync(path.join(root,'task_outputs','stale.txt')),false);
+});
