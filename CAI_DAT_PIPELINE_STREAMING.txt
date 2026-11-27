@@ -1,0 +1,74 @@
+JARVIS - PIPELINE GIONG NOI BAT DONG BO (streaming, huy tac vu)
+=================================================================
+
+Muc tieu: Qwen stream -> cau hoan chinh -> VieNeu stream, doan sau duoc tong hop trong luc doan truoc dang phat.
+Ngat loi huy ca yeu cau Qwen (LM Studio), hang doi TTS va am thanh dang phat.
+
+1. FILE THAY DOI / THEM MOI
+---------------------------
+Sua doi:
+  jarvis_v7.js                 giao thuc REQ/CANCEL, chatStream co AbortSignal, loc <think>, bo chuoi tra loi gia,
+                               bo gioi han 25 tu / 38 tu / 230 ky tu, readMemoryFile co nhanh chi-doc cho test
+  app/server.js                /api/voice-stream huy yeu cau khi client ngat ket noi; co truong busy o /api/status
+  core/bridge.js               moi yeu cau co id, hang doi, huy, timeout, giai ma UTF-8 an toan
+  voice/jarvis_voice.py        micro/VAD/Whisper giu nguyen; tra loi chay trong luong rieng; ngat loi khi tai nghe
+  voice/tts_vieneu.py          worker nap model 1 lan; lenh speak/cancel/stop; khong con cat 230 ky tu
+
+Moi:
+  core/line_queue.js           doc stdin khong lam roi dong
+  voice/speech_text.py         chuan hoa van ban doc: IP, URL, cong, phien ban, thap phan, ky hieu, bo metadata
+  voice/tts_core.py            hang doi TTS co huy, pipeline tong hop/phat
+  voice/voice_pipeline.py      client Qwen (stream), client TTS, dieu phoi luot tra loi
+  voice/tests/*.py             45 test Python
+  scripts/bridge.test.js       test bridge (9)
+  scripts/server.test.js       test server (4)
+  scripts/core.test.js         test loc think, stream, huy, fallback, compact (7)
+  scripts/core_e2e.test.js     test core that qua giao thuc voi LM Studio gia lap (3)
+  scripts/fake_core.js         core gia lap cho test
+  TEST_JARVIS.bat              chay toan bo test tren Windows
+
+Xoa:
+  scripts/test_bridge.js       thay bang scripts/bridge.test.js (giao thuc cu khong con dung)
+
+KHONG THAY DOI: memory/, data/, legacy/, app/index.html, app/main.js, voice/requirements.txt,
+voice/voice_test.py, START_JARVIS.bat, START_JARVIS_VOICE.bat, package.json, package-lock.json.
+Khong co thu vien moi.
+
+2. CAI DAT
+----------
+a) Dong JARVIS Chat va JARVIS Voice neu dang chay.
+b) Sao luu thu muc hien tai (de an toan).
+c) Giai nen ZIP vao JARVIS_OFFICIAL va chon GHI DE. ZIP nay KHONG chua memory/ va data/,
+   nen du lieu ca nhan cua cau chu duoc giu nguyen.
+d) Mo LM Studio, nap Qwen3-4B va Nomic Embed, bat Local Server 127.0.0.1:1234.
+e) Chay TEST_JARVIS.bat. Phai thay "TAT CA KIEM THU DA QUA".
+f) Chay START_JARVIS.bat, sau do START_JARVIS_VOICE.bat. Goi "Ben, chung ta dang phat trien du an gi?".
+
+3. BIEN MOI TRUONG (tuy chon)
+-----------------------------
+JARVIS_HEADSET_MODE=1         tai nghe: cho phep ngat loi bang giong noi. Mac dinh 0 (loa, khoa micro khi JARVIS noi).
+JARVIS_TTS_PART_CHARS=170     do dai toi da moi lan tong hop VieNeu (khong cat noi dung, chi tach).
+JARVIS_STREAM_IDLE_TIMEOUT=120 so giay toi da khong nhan du lieu tu JARVIS truoc khi bao loi.
+JARVIS_IDLE_TIMEOUT_MS=120000 tuong tu, phia Node.
+JARVIS_LM_CHAT_URL / JARVIS_LM_EMBED_URL   doi dia chi LM Studio (mac dinh 127.0.0.1:1234).
+
+4. HANH VI MOI
+--------------
+- Khong con gioi han cung 25 từ / 38 từ / 2 câu / 230 ký tự. Trò chuyện thường vẫn ngắn nhờ chỉ dẫn prompt;
+  khi cậu chủ yêu cầu chi tiết, JARVIS trả lời đủ ý và đọc hết.
+- Khi JARVIS đang đọc, nói câu mới (tai nghe) sẽ hủy câu đang đọc. Nói "Ben dừng lại" hoặc "thôi" để dừng.
+- Lỗi kỹ thuật được ghi rõ trong cửa sổ log và được đọc bằng một câu thông báo lỗi cố định.
+  Không còn các câu "Không có phản hồi", "Model chưa tạo được câu trả lời" làm che lỗi.
+- Nội dung nguồn bộ nhớ ([memory/...], "Nguồn bộ nhớ: ...", "(dòng N)") không bao giờ được đọc thành tiếng,
+  nhưng vẫn hiển thị đầy đủ trong chatbox.
+- IP 127.0.0.1 được đọc từng chữ số: "một hai bảy chấm không chấm không chấm một".
+  URL http://127.0.0.1:3876/api/status: "địa chỉ ... cổng ba tám bảy sáu, đường dẫn api gạch chéo status".
+
+5. GIOI HAN CON LAI (trung thuc)
+---------------------------------
+- Tat ca 68 test (23 Node, 45 Python) chay tu dong voi LM Studio va VieNeu gia lap. CHUA chay tren Windows that:
+  winsound.PlaySound va duong dan stop/SND_PURGE, VieNeu that, faster-whisper that, micro va loa that CHUA duoc kiem chung.
+- Cau tra loi dung SDK/MCP (co cong cu: gio, file) khong stream token; JARVIS phat ca cau tra loi thanh mot doan sau khi xong.
+  Huy van hoat dong nhung AbortSignal khong vao duoc SDK nen tool dang chay se xong roi moi bo qua ket qua.
+- Truy xuat bo nho can Filesystem MCP. Neu MCP khong ket noi duoc, bo nho khong doc duoc (trang thai da co trong code cu).
+- Nhan dien Whisper chua duoc cai thien trong dot nay (vi du "Ben" bi nghe thanh "Bên" van duoc tinh la wake word).

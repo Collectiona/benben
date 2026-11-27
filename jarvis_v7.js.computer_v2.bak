@@ -1,0 +1,2627 @@
+"use strict";
+
+// ========================================
+// JARVIS LOCAL AGENT
+// Phiên bản: 7.0.0 (One-shot stabilization)
+//
+// Kiến trúc:
+//   Conversation Context   -> lịch sử hội thoại ngắn hạn (historyTurns)
+//   Memory Manager         -> đọc/ghi/cập nhật bộ nhớ, luôn qua MEMORY_RULES và xác minh
+//   Memory Extraction      -> đề xuất thông tin đáng lưu, chờ người dùng duyệt
+//   Memory Classification  -> chọn file đích (model đề xuất, fallback bằng từ khóa)
+//   Memory Deduplication   -> so khớp văn bản + cosine embedding
+//   Memory Update          -> chỉ thay thế dòng cũ khi người dùng xác nhận
+//   Memory Retrieval       -> tìm theo embedding + từ khóa, có ngưỡng
+//   Memory Index           -> memory_index.md (chỉ mục đọc được) và .embeddings.json (cache vector)
+//   Agent Loop             -> Filesystem MCP, chặn ghi trực tiếp vào thư mục memory
+//
+// Nguồn dữ liệu thật: các file Markdown trong memory/. Vector chỉ là cache có thể tái tạo.
+// ========================================
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const readline = require("node:readline/promises");
+const { LineQueue } = require("./core/line_queue");
+const { stdin, stdout } = require("node:process");
+
+const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
+
+// ========================================
+// CONFIGURATION
+// ========================================
+
+const CONFIG = {
+    chatUrl: process.env.JARVIS_LM_CHAT_URL || "http://127.0.0.1:1234/v1/chat/completions",
+    embeddingsUrl: process.env.JARVIS_LM_EMBED_URL || "http://127.0.0.1:1234/v1/embeddings",
+    model: "qwen3-4b",
+    embeddingModel: "text-embedding-nomic-embed-text-v1.5",
+    projectDir: process.env.JARVIS_PROJECT_DIR || __dirname,
+    maxIterations: 8,
+    maxTokens: 512,
+    extractMaxTokens: 400,
+    historyTurns: 6,
+    embeddingBatchSize: 16,
+    retrieveTopK: 5,
+    retrieveSemanticMin: 0.55,   // cosine tối thiểu để coi là liên quan (cần tinh chỉnh khi test)
+    retrieveKeywordMin: 0.6,     // tỉ lệ từ khóa trùng tối thiểu
+    duplicateMin: 0.92,          // cosine >= ngưỡng này: coi là trùng
+    updateMin: 0.80,             // cosine trong [updateMin, duplicateMin): có thể là bản cập nhật
+    extractMinChars: 25,
+    autoExtract: true,
+    debugMemory: false,       // chỉ log số đếm và mã lý do, không log nội dung
+    pendingTurns: 3,         // đề xuất chờ duyệt tồn tại tối đa số lượt này
+    semanticDedupMin: 0.72,
+    semanticMaxComparisons: 3
+};
+
+// Nomic embed v1.5 yêu cầu tiền tố khác nhau cho tài liệu và truy vấn.
+const EMBED_DOC_PREFIX = "search_document: ";
+const EMBED_QUERY_PREFIX = "search_query: ";
+
+const MEMORY_FILES = [
+    "profile.md",
+    "preferences.md",
+    "projects.md",
+    "goals.md",
+    "conversation_log.md"
+];
+
+const RULES_PATH = "memory/MEMORY_RULES.md";
+const INDEX_PATH = "memory/memory_index.md";
+const CACHE_PATH = path.join(CONFIG.projectDir, "memory", ".embeddings.json");
+
+const WRITE_TOOLS = new Set([
+    "write_file",
+    "edit_file",
+    "append_file",
+    "move_file",
+    "copy_file",
+    "create_directory"
+]);
+
+const STOPWORDS = new Set([
+    "là", "và", "của", "có", "không", "được", "một", "những", "này", "các",
+    "cho", "với", "tôi", "cậu", "chủ", "jarvis", "gì", "nào", "thì", "đã",
+    "đang", "về", "ở", "trong", "bao", "nhiêu", "hãy", "bạn", "mình", "chúng",
+    "ta", "ai", "đâu", "khi", "sao", "the", "a", "of", "to", "is"
+]);
+
+// Regex tiếng Việt: \b của JS không nhận dạng dấu, nên dùng lookaround theo \p{L}.
+function vnWords(words) {
+    return new RegExp(
+        `(?<![\\p{L}\\p{N}])(?:${words.join("|")})(?![\\p{L}\\p{N}])`,
+        "iu"
+    );
+}
+
+// Tham chiếu mạnh: chắc chắn đang hỏi về cậu chủ hoặc dữ liệu đã lưu.
+const STRONG_REF = vnWords([
+    "cậu chủ", "của tôi", "của chúng ta", "chúng ta", "dự án hiện tại",
+    "dự án của", "bộ nhớ", "đã lưu", "đã nói", "hôm qua", "lần trước",
+    "trước đây", "đã từng", "sở thích", "mục tiêu", "tôi là ai"
+]);
+
+// Tham chiếu yếu: "tôi là/đang/thích..." có thể là hỏi chung. Chỉ tra bộ nhớ, không có kết quả thì trả lời thường.
+const WEAK_REF = /(?<![\p{L}\p{N}])tôi\s+(?:là|đang|thích|học|dùng|muốn|sống|làm)(?![\p{L}\p{N}])/iu;
+
+const QUESTION_WORD = vnWords([
+    "là gì", "là ai", "ở đâu", "khi nào", "bao nhiêu", "như thế nào",
+    "ra sao", "nào", "gì", "đâu"
+]);
+
+const SECRET_RE = /(?:\b(?:password|passwd|api[_ -]?key|access[_ -]?token|secret[_ -]?key|private[_ -]?key)\b)|mật khẩu|mã đăng nhập|khóa bí mật|token đăng nhập/i;
+const ID_RE = /\b\d{9,}\b|cccd|căn cước|chứng minh nhân dân|hộ chiếu|số thẻ|số tài khoản|passport/i;
+
+// Chỉ áp dụng cho trích xuất tự động: không tự đề xuất các loại thông tin nhạy cảm.
+const AUTO_SENSITIVE_RE = vnWords([
+    "bệnh", "ung thư", "trầm cảm", "tiểu đường", "dị ứng", "thu nhập",
+    "tôn giáo", "theo đạo", "chính kiến", "bầu cho", "xu hướng tính dục", "tiền lương"
+]);
+
+// Thông tin nhất thời không nên lưu thành bộ nhớ dài hạn.
+const TRANSIENT_RE = vnWords([
+    "hôm nay", "hôm qua", "bây giờ", "lúc này", "tối nay", "sáng nay", "vừa nãy"
+]);
+
+const SYSTEM_PROMPT = `
+Bạn là JARVIS, trợ lý AI cá nhân.
+
+NGÔN NGỮ:
+- Giao tiếp bằng tiếng Việt.
+- Xưng tôi, gọi người dùng là cậu chủ.
+- Trả lời trực tiếp, rõ ràng, không dài dòng.
+
+SỬ DỤNG CÔNG CỤ:
+- Chỉ sử dụng Filesystem MCP khi người dùng thực sự yêu cầu thao tác file.
+- Không tự nghĩ ra tên file hoặc đường dẫn.
+- Khi cần đọc file, dùng read_text_file.
+- Khi cần xem danh sách file, dùng list_directory hoặc directory_tree.
+- Không tuyên bố đã đọc hoặc sửa file nếu chưa gọi công cụ thành công.
+- Không ghi đè file nếu chưa được xác nhận.
+- Chỉ thao tác trong thư mục dự án được cấp quyền.
+- Không ghi trực tiếp vào thư mục memory bằng công cụ file; bộ nhớ chỉ được cập nhật qua quy trình ghi nhớ.
+
+BỘ NHỚ:
+- Khi dùng dữ liệu bộ nhớ, đó là thông tin cậu chủ đã lưu.
+- Khi dùng kiến thức chung, không gán cho bộ nhớ.
+
+QUY TẮC TRẢ LỜI:
+- Sử dụng kết quả công cụ làm nguồn dữ liệu thực tế.
+- Nếu không có dữ liệu, nói rõ là chưa tìm thấy.
+- Không tự suy đoán hoặc bịa thông tin. Không tuyên bố đã mở ứng dụng, tạo ghi chú hoặc sao chép nếu chương trình chưa thực hiện thành công.
+- Không hiển thị quá trình suy luận nội bộ.
+- Chỉ trả về một câu trả lời cuối cùng.
+`;
+
+function jarvisReply(message) {
+    const value = String(message ?? "");
+    if (process.env.JARVIS_PROTOCOL === "1") {
+        console.log("@@JARVIS_REPLY@@ " + JSON.stringify({ id: currentReq?.id ?? null, text: value }));
+    } else {
+        console.log("\nJARVIS:", value, "\n");
+    }
+}
+
+// ========================================
+// UTILITIES
+// ========================================
+
+function stripJarvisPrefix(text) {
+    return String(text ?? "")
+        .replace(/^\s*JARVIS\s*[,，:：]\s*/i, "")
+        .trim();
+}
+function normalizeText(text) {
+    return String(text)
+        .toLocaleLowerCase("vi")
+        .normalize("NFC")
+        .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function tokenize(text) {
+    return String(text)
+        .toLocaleLowerCase("vi")
+        .normalize("NFC")
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(token => token.length >= 2 && !STOPWORDS.has(token));
+}
+
+function keywordScore(query, text) {
+    const queryTokens = [...new Set(tokenize(query))];
+    if (queryTokens.length === 0) return 0;
+
+    const entryTokens = new Set(tokenize(text));
+    const hits = queryTokens.filter(token => entryTokens.has(token)).length;
+
+    return hits / queryTokens.length;
+}
+
+function cosine(a, b) {
+    if (!a || !b || a.length !== b.length) return 0;
+
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+
+    for (let i = 0; i < a.length; i++) {
+        dot += a[i] * b[i];
+        normA += a[i] * a[i];
+        normB += b[i] * b[i];
+    }
+
+    if (normA === 0 || normB === 0) return 0;
+
+    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+function textHash(text) {
+    return crypto.createHash("sha1").update(String(text)).digest("hex");
+}
+
+function cleanAnswer(content) {
+    if (typeof content !== "string") return "";
+
+    return content
+        .replace(/<think>[\s\S]*?<\/think>/gi, "")
+        .replace(/<think>[\s\S]*$/gi, "")
+        .replace(/<\/think>/gi, "")
+        .trim();
+}
+
+
+// Voice-only output: chỉ loại metadata nguồn. KHÔNG giới hạn độ dài:
+// độ dài do nội dung và yêu cầu của cậu chủ quyết định.
+function compactVoiceAnswer(value) {
+    return cleanAnswer(value)
+        .replace(/\n\s*Nguồn bộ nhớ\s*:[\s\S]*/iu, "")
+        .replace(/\[\s*memory\/[^\]\n]+\]/giu, "")
+        .replace(/\(\s*memory\/[^)\n]+\)/giu, "")
+        .replace(/\(\s*dòng\s*\d+\s*\)/giu, "")
+        .replace(/[ \t]+/gu, " ")
+        .replace(/\n{3,}/gu, "\n\n")
+        .trim();
+}
+
+function parseJsonObject(text) {
+    const clean = cleanAnswer(text)
+        .replace(/```json|```/gi, "")
+        .trim();
+
+    const start = clean.indexOf("{");
+    if (start < 0) return null;
+
+    // Tìm dấu đóng ngoặc tương ứng, bỏ qua ngoặc nằm trong chuỗi JSON.
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let i = start; i < clean.length; i++) {
+        const char = clean[i];
+
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (char === "\\") {
+                escaped = true;
+            } else if (char === '"') {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (char === '"') {
+            inString = true;
+        } else if (char === "{") {
+            depth++;
+        } else if (char === "}") {
+            depth--;
+
+            if (depth === 0) {
+                const candidate = clean.slice(start, i + 1);
+
+                try {
+                    return JSON.parse(candidate);
+                } catch {
+                    return null;
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
+// ========================================
+// MCP CLIENT
+// ========================================
+
+const mcpClient = new Client({
+    name: "jarvis-local-agent",
+    version: "2.0.0"
+});
+
+let mcpTools = [];
+let apiTools = [];
+
+async function connectMCP() {
+    console.log("Đang kết nối Filesystem MCP...");
+
+    const transport = new StdioClientTransport({
+        command: "cmd",
+        args: [
+            "/c",
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            CONFIG.projectDir
+        ]
+    });
+
+    await mcpClient.connect(transport);
+
+    const result = await mcpClient.listTools();
+    mcpTools = result.tools;
+
+    apiTools = mcpTools.map(tool => ({
+        type: "function",
+        function: {
+            name: tool.name,
+            description: tool.description || "Filesystem MCP tool",
+            parameters: tool.inputSchema || {
+                type: "object",
+                properties: {}
+            }
+        }
+    }));
+
+    const required = ["read_text_file", "edit_file"];
+    const missing = required.filter(name => !mcpTools.some(tool => tool.name === name));
+
+    if (missing.length > 0) {
+        console.log(`[Cảnh báo] Server MCP thiếu công cụ cần cho bộ nhớ: ${missing.join(", ")}`);
+    }
+
+    console.log("Filesystem MCP kết nối thành công!");
+    console.log(`Đã nạp ${apiTools.length} công cụ.\n`);
+}
+
+function formatToolResult(result) {
+    if (result.structuredContent) {
+        return JSON.stringify(result.structuredContent);
+    }
+
+    if (result.content) {
+        return result.content.map(item => {
+            if (item.type === "text") return item.text;
+            if (item.type === "image") return "[Image content returned]";
+            return `[${item.type || "Unknown"} content returned]`;
+        }).join("\n");
+    }
+
+    return JSON.stringify(result);
+}
+
+function extractText(result) {
+    if (result.structuredContent) {
+        const data = result.structuredContent;
+
+        if (typeof data.content === "string") return data.content;
+        if (typeof data.text === "string") return data.text;
+    }
+
+    const raw = result.content
+        ?.filter(item => item.type === "text")
+        .map(item => item.text)
+        .join("\n") || "";
+
+    try {
+        const parsed = JSON.parse(raw);
+
+        if (typeof parsed.content === "string") return parsed.content;
+        if (typeof parsed.text === "string") return parsed.text;
+    } catch {}
+
+    return raw;
+}
+
+// Gọi MCP trực tiếp. Chỉ dùng nội bộ bởi Memory Manager (không bị chặn ghi memory).
+async function callMcp(name, args) {
+    const result = await mcpClient.callTool({
+        name,
+        arguments: args
+    });
+
+    if (result.isError) {
+        throw new Error(
+            result.content?.map(item => item.text || "").join("\n") ||
+            "MCP tool execution failed"
+        );
+    }
+
+    return result;
+}
+
+// Gọi cho model: chặn công cụ ghi chạm vào thư mục memory.
+function touchesMemoryDir(value) {
+    if (typeof value !== "string") return false;
+    return /(^|[\\/])memory([\\/]|$)/i.test(value.replace(/^\.?[\\/]*/, ""));
+}
+
+async function executeTool(name, args = {}) {
+    if (!mcpTools.some(tool => tool.name === name)) {
+        throw new Error(`Công cụ không tồn tại: ${name}`);
+    }
+
+    if (WRITE_TOOLS.has(name) && [args.path, args.source, args.destination].some(touchesMemoryDir)) {
+        throw new Error("Không ghi trực tiếp vào thư mục memory bằng công cụ file. Hãy dùng quy trình ghi nhớ.");
+    }
+
+    return callMcp(name, args);
+}
+
+async function readMemoryFile(filePath) {
+    if (process.env.JARVIS_SKIP_MCP === "1") {
+        // Chỉ dành cho test khi không có MCP: đọc trực tiếp, chỉ đọc, không ghi.
+        return fs.promises.readFile(path.join(CONFIG.projectDir, filePath), "utf8");
+    }
+    const result = await callMcp("read_text_file", { path: filePath });
+    return extractText(result);
+}
+
+// ========================================
+// LOCAL TOOLS
+// ========================================
+
+const localTools = [
+    {
+        type: "function",
+        function: {
+            name: "get_time",
+            description: "Lấy thời gian hiện tại của máy tính.",
+            parameters: {
+                type: "object",
+                properties: {},
+                required: []
+            }
+        }
+    }
+];
+
+function executeLocalTool(name) {
+    if (name === "get_time") {
+        return {
+            time: new Date().toLocaleString("vi-VN"),
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+        };
+    }
+
+    throw new Error(`Không tìm thấy local tool: ${name}`);
+}
+
+// ========================================
+// LM STUDIO API
+// ========================================
+
+async function chat(messages, { tools = [], forceTool = false, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
+    const body = {
+        model: CONFIG.model,
+        messages,
+        temperature: 0.2,
+        max_tokens: maxTokens,
+        chat_template_kwargs: {
+            enable_thinking: false
+        }
+    };
+
+    if (tools.length > 0) {
+        body.tools = tools;
+        body.tool_choice = forceTool ? "required" : "auto";
+    }
+
+    const response = await fetch(CONFIG.chatUrl, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body),
+        signal
+    });
+
+    if (!response.ok) {
+        throw new Error(`LM Studio API lỗi: ${response.status} ${await response.text()}`);
+    }
+
+    const data = await response.json();
+    const message = data.choices?.[0]?.message;
+
+    if (!message) {
+        throw new Error("Model không trả về message hợp lệ.");
+    }
+
+    Object.defineProperty(message, "finishReason", {
+        value: data.choices?.[0]?.finish_reason ?? null,
+        enumerable: false
+    });
+
+    return message;
+}
+
+
+// Lỗi có kiểu khi model không sinh được nội dung. Không bao giờ thay bằng câu trả lời giả.
+class ModelOutputError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "ModelOutputError";
+        this.code = "EMPTY_MODEL_OUTPUT";
+    }
+}
+
+// Trả về độ dài đuôi của `text` có thể là đầu của `tag` (để giữ lại khi thẻ bị tách giữa hai gói).
+function partialTagSuffix(text, tag) {
+    for (let n = Math.min(tag.length - 1, text.length); n > 0; n--) {
+        if (text.endsWith(tag.slice(0, n))) return text.slice(text.length - n);
+    }
+    return "";
+}
+
+// Lọc <think>...</think> trực tiếp trên luồng token, kể cả khi thẻ bị tách qua nhiều gói.
+function createThinkFilter() {
+    const OPEN = "<think>";
+    const CLOSE = "</think>";
+    let inThink = false;
+    let pending = "";
+    return {
+        push(token) {
+            let text = pending + token;
+            pending = "";
+            let out = "";
+            while (text.length) {
+                if (inThink) {
+                    const end = text.indexOf(CLOSE);
+                    if (end === -1) {
+                        pending = partialTagSuffix(text, CLOSE);
+                        return out;
+                    }
+                    text = text.slice(end + CLOSE.length);
+                    inThink = false;
+                } else {
+                    const start = text.indexOf(OPEN);
+                    if (start === -1) {
+                        const keep = partialTagSuffix(text, OPEN);
+                        out += text.slice(0, text.length - keep.length);
+                        pending = keep;
+                        return out;
+                    }
+                    out += text.slice(0, start);
+                    text = text.slice(start + OPEN.length);
+                    inThink = true;
+                }
+            }
+            return out;
+        },
+        flush() {
+            const rest = inThink ? "" : pending;
+            pending = "";
+            inThink = false;
+            return rest;
+        },
+    };
+}
+
+// Stream token từ LM Studio. onChunk nhận từng đoạn văn bản hiển thị (đã lọc <think>).
+// signal (AbortSignal) hủy request HTTP tới LM Studio ngay lập tức.
+async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = undefined } = {}) {
+    const response = await fetch(CONFIG.chatUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            model: CONFIG.model,
+            messages,
+            temperature: 0.2,
+            max_tokens: maxTokens,
+            stream: true,
+            chat_template_kwargs: { enable_thinking: false },
+        }),
+        signal,
+    });
+    if (!response.ok) throw new Error(`LM Studio streaming lỗi ${response.status}: ${await response.text()}`);
+    if (!response.body) throw new Error("LM Studio không trả về stream");
+
+    const decoder = new TextDecoder("utf-8");
+    const filter = createThinkFilter();
+    let buffer = "";
+    let visible = "";
+    const emit = (text) => {
+        if (!text) return;
+        visible += text;
+        onChunk?.(text);
+    };
+    const takeLine = (line) => {
+        if (!line.startsWith("data:")) return;
+        const value = line.slice(5).trim();
+        if (!value || value === "[DONE]") return;
+        let payload;
+        try {
+            payload = JSON.parse(value);
+        } catch {
+            return;
+        }
+        const token = payload.choices?.[0]?.delta?.content;
+        if (typeof token === "string" && token) emit(filter.push(token));
+    };
+
+    for await (const bytes of response.body) {
+        buffer += decoder.decode(bytes, { stream: true });
+        let newline;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+            takeLine(buffer.slice(0, newline).trimEnd());
+            buffer = buffer.slice(newline + 1);
+        }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) takeLine(buffer.trim());
+    emit(filter.flush());
+
+    let result = cleanAnswer(visible);
+    if (!result) {
+        // Một số build Qwen đưa toàn bộ token vào reasoning_content và không gửi delta.content.
+        // Đây là nhánh thử lại CÓ GHI LOG; nếu vẫn rỗng thì báo lỗi thật.
+        console.error("[FALLBACK] LM Studio stream không có delta.content; thử lại chế độ không stream.");
+        const fallback = await chat(messages, { maxTokens: Math.max(256, maxTokens), signal });
+        result = cleanAnswer(fallback.content || "");
+        if (!result) {
+            throw new ModelOutputError("LM Studio không trả về nội dung ở cả chế độ stream và không stream. Kiểm tra model và cấu hình thinking.");
+        }
+        onChunk?.(result);
+    }
+    return result;
+}
+
+async function embedTexts(texts, prefix) {
+    const vectors = [];
+
+    for (let i = 0; i < texts.length; i += CONFIG.embeddingBatchSize) {
+        const batch = texts
+            .slice(i, i + CONFIG.embeddingBatchSize)
+            .map(text => prefix + text);
+
+        const response = await fetch(CONFIG.embeddingsUrl, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                model: CONFIG.embeddingModel,
+                input: batch
+            })
+        });
+
+        if (!response.ok) {
+            throw new Error(`Embedding API lỗi: ${response.status} ${await response.text()}`);
+        }
+
+        const data = await response.json();
+        const items = (data.data || []).slice().sort((a, b) => a.index - b.index);
+
+        if (items.length !== batch.length) {
+            throw new Error("Embedding API trả về số lượng vector không khớp.");
+        }
+
+        vectors.push(...items.map(item => item.embedding));
+    }
+
+    return vectors;
+}
+
+// ========================================
+// VECTOR CACHE (có thể xóa và tái tạo bất cứ lúc nào)
+// ========================================
+
+const vectorCache = {
+    vectors: {}
+};
+
+async function loadVectorCache() {
+    try {
+        const parsed = JSON.parse(await fs.promises.readFile(CACHE_PATH, "utf8"));
+
+        if (parsed.model === CONFIG.embeddingModel && parsed.vectors) {
+            vectorCache.vectors = parsed.vectors;
+        }
+    } catch {
+        vectorCache.vectors = {};
+    }
+}
+
+async function saveVectorCache() {
+    await fs.promises.writeFile(
+        CACHE_PATH,
+        JSON.stringify({
+            model: CONFIG.embeddingModel,
+            vectors: vectorCache.vectors
+        })
+    );
+}
+
+// Đảm bảo mọi entry đều có vector trong cache; xóa vector của entry đã bị xóa khỏi file.
+async function ensureVectors(entries) {
+    const liveKeys = new Set(entries.map(entry => textHash(entry.text)));
+    const missing = entries.filter(entry => !vectorCache.vectors[textHash(entry.text)]);
+
+    let changed = missing.length > 0;
+
+    if (missing.length > 0) {
+        const vectors = await embedTexts(missing.map(entry => entry.text), EMBED_DOC_PREFIX);
+
+        missing.forEach((entry, index) => {
+            vectorCache.vectors[textHash(entry.text)] = vectors[index];
+        });
+    }
+
+    for (const key of Object.keys(vectorCache.vectors)) {
+        if (!liveKeys.has(key)) {
+            delete vectorCache.vectors[key];
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        try {
+            await saveVectorCache();
+        } catch (error) {
+            console.log(`[Memory Index] Không ghi được cache vector: ${error.message}`);
+        }
+    }
+
+    return entries.map(entry => ({
+        ...entry,
+        vector: vectorCache.vectors[textHash(entry.text)]
+    }));
+}
+
+// ========================================
+// MEMORY STORE (đọc entry từ file Markdown)
+// ========================================
+
+// Entry = mỗi dòng bắt đầu bằng "- " trong file memory. Tiêu đề và đoạn văn không tính.
+function parseEntries(file, content) {
+    return content
+        .split(/\r?\n/)
+        .map((line, index) => {
+            const match = line.match(/^\s*-\s+(.+?)\s*$/);
+            return match
+                ? { file, text: match[1], line: index + 1 }
+                : null;
+        })
+        .filter(Boolean);
+}
+
+async function loadMemoryEntries() {
+    const entries = [];
+
+    for (const file of MEMORY_FILES) {
+        try {
+            const content = await readMemoryFile(`memory/${file}`);
+            entries.push(...parseEntries(file, content));
+        } catch (error) {
+            console.log(`[Memory] Không đọc được memory/${file}: ${error.message}`);
+        }
+    }
+
+    return entries;
+}
+
+function countEntry(content, text) {
+    const target = normalizeText(text);
+    return parseEntries("", content).filter(entry => normalizeText(entry.text) === target).length;
+}
+
+function hasEntry(content, text) {
+    return countEntry(content, text) > 0;
+}
+
+async function loadMemoryRules() {
+    console.log("[Memory Manager] Đang đọc MEMORY_RULES.md...");
+
+    const rules = await readMemoryFile(RULES_PATH);
+
+    if (!rules.trim()) {
+        throw new Error("MEMORY_RULES.md trống hoặc không đọc được.");
+    }
+
+    return rules;
+}
+
+// ========================================
+// MEMORY MANAGER - CLASSIFICATION & SAFETY
+// ========================================
+
+function classifyMemory(content) {
+    const text = content.toLowerCase();
+
+    if (/sở thích|tôi thích|tôi không thích|phong cách giao tiếp|tôi muốn bạn|cách trả lời/.test(text)) {
+        return "preferences.md";
+    }
+
+    if (/mục tiêu|định hướng|kế hoạch dài hạn|tôi muốn đạt|trong tương lai/.test(text)) {
+        return "goals.md";
+    }
+
+    if (/tôi là|tôi đang học|ngành học|trường học|quê quán|tôi sống/.test(text)) {
+        return "profile.md";
+    }
+
+    if (/jarvis|lm studio|qwen|mcp|node\.js|nodejs|npm|agent\.js|dự án|hệ thống|đang phát triển|đang sử dụng model/.test(text)) {
+        return "projects.md";
+    }
+
+    return "conversation_log.md";
+}
+
+// Trả về lý do từ chối, hoặc null nếu được phép.
+function findSensitive(text, { automatic = false } = {}) {
+    if (SECRET_RE.test(text) || ID_RE.test(text)) {
+        return "Tôi không lưu thông tin có dấu hiệu là mật khẩu, khóa API, token hoặc số giấy tờ, số tài khoản.";
+    }
+
+    if (automatic && AUTO_SENSITIVE_RE.test(text)) {
+        return "Thông tin này có thể nhạy cảm, tôi không tự đề xuất lưu.";
+    }
+
+    return null;
+}
+
+function extractMemoryContent(input) {
+    const text = input.trim();
+
+    const patterns = [
+        /hãy lưu thông tin sau vào bộ nhớ dự án\s*:\s*(.+)/i,
+        /lưu thông tin sau vào bộ nhớ dự án\s*:\s*(.+)/i,
+        /hãy lưu thông tin sau vào bộ nhớ\s*:\s*(.+)/i,
+        /lưu thông tin sau vào bộ nhớ\s*:\s*(.+)/i,
+        /hãy ghi nhớ rằng\s+(.+)/i,
+        /ghi nhớ rằng\s+(.+)/i,
+        /hãy ghi nhớ\s+(.+)/i,
+        /ghi nhớ\s+(.+)/i,
+        /hãy lưu lại rằng\s+(.+)/i,
+        /lưu lại rằng\s+(.+)/i,
+        /hãy lưu thông tin này\s*:\s*(.+)/i,
+        /lưu thông tin này\s*:\s*(.+)/i
+    ];
+
+    for (const pattern of patterns) {
+        const match = text.match(pattern);
+
+        if (match) {
+            const content = match[1].trim();
+
+            // "bạn có ghi nhớ tôi là ai không?" là câu hỏi, không phải lệnh lưu.
+            if (/\?\s*$/.test(content)) return null;
+
+            return content;
+        }
+    }
+
+    return null;
+}
+
+// ========================================
+// MEMORY ROUTER
+// ========================================
+
+
+function isMemoryListQuestion(input) {
+    const t = stripJarvisPrefix(input).toLocaleLowerCase("vi");
+    return /(?:liệt kê|hiển thị|cho (?:tôi|biết)|kể ra|tóm tắt|nội dung|những thông tin|các thông tin|tất cả thông tin)/iu.test(t) &&
+        /(?:bộ nhớ|đã lưu|đang lưu|ghi nhớ|memory|dự án)/iu.test(t);
+}
+
+function isMemorySourceQuestion(input) {
+    const t = stripJarvisPrefix(input).toLocaleLowerCase("vi");
+    if (isMemoryListQuestion(t)) return false;
+    return /(?:lưu ở đâu|lưu trong file nào|được lưu ở đâu|nguồn (?:ở|nào)|file nào|dòng nào|ở file nào|vị trí lưu)/iu.test(t);
+}
+
+function isBroadMemoryQuery(input) {
+    const t = stripJarvisPrefix(input);
+    return /(?:tất cả|toàn bộ|liệt kê|tóm tắt|nội dung)/iu.test(t) &&
+        /(?:bộ nhớ|đã lưu|đang lưu)/iu.test(t);
+}
+
+// Lấy chủ đề cụ thể trong yêu cầu liệt kê; không trả toàn bộ bộ nhớ nếu có bộ lọc.
+function listTopic(input) {
+    const t = stripJarvisPrefix(input).toLocaleLowerCase("vi");
+    const known = [
+        [/node\.?js|nodejs/iu, /node\.?js|nodejs/iu],
+        [/lm studio/iu, /lm studio/iu],
+        [/qwen/iu, /qwen/iu],
+        [/filesystem mcp|\bmcp\b/iu, /filesystem mcp|\bmcp\b/iu],
+        [/memory retrieval/iu, /memory retrieval/iu],
+        [/voice interaction/iu, /voice interaction/iu]
+    ];
+    const match = known.find(([query]) => query.test(t));
+    return match ? match[1] : null;
+}
+
+function isQuestionLike(text) {
+    return /\?/.test(text) || QUESTION_WORD.test(text);
+}
+
+// "strong": chắc chắn hỏi bộ nhớ. "weak": có thể hỏi bộ nhớ. false: không.
+function memoryQuestionKind(input) {
+    const text = stripJarvisPrefix(input);
+
+    if (isBroadMemoryQuery(text) || isMemoryListQuestion(text)) return "strong";
+    if (isMemorySourceQuestion(text)) return "strong";
+    if (!isQuestionLike(text)) return false;
+    if (STRONG_REF.test(text)) return "strong";
+    if (WEAK_REF.test(text)) return "weak";
+
+    return false;
+}
+
+function isMemoryQuestion(input) {
+    return memoryQuestionKind(input) !== false;
+}
+
+function requiresFileTools(input) {
+    return /(đọc file|đọc nội dung file|mở file|liệt kê file|danh sách file|tìm file|tìm kiếm trong file|ghi file|lưu vào file|sửa file|chỉnh sửa file|xóa file|tạo file|tạo thư mục|di chuyển file|copy file|sao chép file|memory\/|projects\.md|profile\.md|preferences\.md|goals\.md)/i.test(input);
+}
+
+function requiresTimeTool(input) {
+    return /(mấy giờ|giờ hiện tại|thời gian hiện tại|ngày hôm nay|hôm nay là ngày|bây giờ là mấy giờ)/i.test(input);
+}
+
+// ========================================
+// MEMORY RETRIEVAL ENGINE
+// ========================================
+
+
+
+function buildRetrievalQuery(input, history = []) {
+    const current = stripJarvisPrefix(input);
+
+    if (!/^(?:thế|vậy|còn|nó|đó|phần đó|cụ thể hơn|nói rõ hơn)/iu.test(current)) {
+        return current;
+    }
+
+    const previous = history
+        .filter(m => m.role === "user")
+        .slice(-2)
+        .map(m => stripJarvisPrefix(m.content || ""));
+
+    return [...previous, current].join(" ");
+}
+
+function memoryTopic(text) {
+    const t = String(text).toLocaleLowerCase("vi");
+
+    if (/(?:ăn gì|ăn món|bữa ăn|món ăn|ăn uống|đã ăn|ăn sáng|ăn trưa|ăn tối)/iu.test(t)) {
+        return "food";
+    }
+
+    if (/(?:memory retrieval|truy xuất bộ nhớ|ưu tiên phát triển|phát triển phần nào)/iu.test(t)) {
+        return "priority";
+    }
+
+    return null;
+}
+
+function hasEvidenceForTopic(topic, text) {
+    const t = String(text).toLocaleLowerCase("vi");
+
+    if (topic === "food") {
+        return /(?:đã ăn|ăn món|ăn sáng|ăn trưa|ăn tối|bữa ăn|món ăn)/iu.test(t);
+    }
+
+    if (topic === "priority") {
+        return /(?:memory retrieval|truy xuất bộ nhớ|ưu tiên phát triển)/iu.test(t);
+    }
+
+    return true;
+}
+
+function isWhyQuestion(text) {
+    return /(?:tại sao|vì sao|lý do|vì lý do gì)/iu.test(text);
+}
+
+function isCausalEvidence(text) {
+    return /(?:vì|bởi vì|do đó|lý do|nhằm|để có thể|để giúp|để cải thiện|để tối ưu)/iu.test(text);
+}
+
+function validateRetrievalEvidence(query, hits, history = []) {
+    const contextual = buildRetrievalQuery(query, history);
+    const topic = memoryTopic(contextual);
+
+    let relevant = hits.filter(hit =>
+        hasEvidenceForTopic(topic, hit.text)
+    );
+
+    if (isWhyQuestion(query)) {
+        relevant = relevant.filter(hit => isCausalEvidence(hit.text));
+    }
+
+    const seen = new Set();
+
+    return relevant.filter(hit => {
+        const key = hit.file + ":" + normalizeText(hit.text);
+
+        if (seen.has(key)) return false;
+
+        seen.add(key);
+        return true;
+    });
+}
+
+function insufficientMemoryAnswer(query) {
+    if (isWhyQuestion(query)) {
+        return "Cậu chủ đã đặt Memory Retrieval làm ưu tiên, nhưng tôi chưa tìm thấy lý do cụ thể được lưu trong bộ nhớ.";
+    }
+
+    return "Tôi chưa tìm thấy thông tin đủ liên quan để trả lời câu hỏi này trong bộ nhớ, thưa cậu chủ.";
+}
+
+
+// Thuần: xếp hạng entry. Nếu queryVector null hoặc entry chưa có vector thì chỉ dùng từ khóa.
+function rankEntries(query, entries, queryVector) {
+    return entries
+        .map(entry => {
+            const keyword = keywordScore(query, entry.text);
+            const semantic = queryVector && entry.vector ? cosine(queryVector, entry.vector) : 0;
+
+            return {
+                ...entry,
+                semantic,
+                keyword,
+                hit: semantic >= CONFIG.retrieveSemanticMin || keyword >= CONFIG.retrieveKeywordMin,
+                rank: semantic * 0.65 + keyword * 0.35 + (semantic >= CONFIG.retrieveSemanticMin && keyword >= CONFIG.retrieveKeywordMin ? 0.05 : 0)
+            };
+        })
+        .filter(entry => entry.hit)
+        .sort((a, b) => b.rank - a.rank)
+        .slice(0, CONFIG.retrieveTopK);
+}
+
+async function searchMemory(query) {
+    const entries = await loadMemoryEntries();
+
+    if (entries.length === 0) return [];
+
+    let vectorEntries = entries;
+    let queryVector = null;
+
+    try {
+        vectorEntries = await ensureVectors(entries);
+        [queryVector] = await embedTexts([query], EMBED_QUERY_PREFIX);
+    } catch (error) {
+        console.log(`[Memory Retrieval] Embedding lỗi, chỉ dùng từ khóa: ${error.message}`);
+        vectorEntries = entries;
+        queryVector = null;
+    }
+
+    const hits = rankEntries(query, vectorEntries, queryVector);
+
+    console.log(`[Memory Retrieval] Tìm thấy ${hits.length} mục liên quan.`);
+
+    return hits;
+}
+
+
+async function answerFromMemory(userInput, presetHits = null, history = [], voiceMode = false, onChunk = null, signal = undefined) {
+    const query = stripJarvisPrefix(userInput);
+    const retrievalQuery = buildRetrievalQuery(query, history);
+
+    const sourceQuestion = isMemorySourceQuestion(query);
+    const listing = isMemoryListQuestion(query);
+    const broad = isBroadMemoryQuery(query);
+
+    let hits = presetHits;
+    const topicFilter = listing ? listTopic(query) : null;
+    if (!hits) {
+        hits = (broad || listing)
+            ? await loadMemoryEntries()
+            : await searchMemory(retrievalQuery);
+    }
+    const evidence = (broad || listing)
+        ? hits.filter(hit => !topicFilter || topicFilter.test(hit.text))
+        : validateRetrievalEvidence(query, hits, history);
+
+    if (listing && evidence.length > 0 && !voiceMode) {
+        return "Thông tin đã lưu:\n" + evidence.map(hit =>
+            `- ${hit.text} (memory/${hit.file}, dòng ${hit.line ?? "?"})`
+        ).join("\n");
+    }
+
+    if (evidence.length === 0) {
+        return insufficientMemoryAnswer(query);
+    }
+
+    if (sourceQuestion) {
+        const sources = [...new Set(evidence.map(hit =>
+            "memory/" + hit.file + " (dòng " + (hit.line ?? "?") + ")"
+        ))];
+
+        return "Thông tin liên quan được lưu tại: " + sources.join("; ");
+    }
+
+    const memoryData = (voiceMode ? evidence.slice(0, 4) : evidence).map(hit =>
+        voiceMode ? "- " + hit.text : "- [memory/" + hit.file + ", dòng " + (hit.line ?? "?") + "] " + hit.text
+    ).join("\n");
+
+    const memoryMessages = [
+        {
+            role: "system",
+            content: SYSTEM_PROMPT
+        },
+        {
+            role: "system",
+            content:
+                "DỮ LIỆU BỘ NHỚ ĐÃ KIỂM CHỨNG:\n" +
+                memoryData +
+                "\n\nQUY TẮC:\n" +
+                "- Chỉ trả lời bằng thông tin được chứng minh trực tiếp.\n" +
+                "- Nếu không có lý do được lưu, phải nói chưa biết lý do.\n" +
+                "- Không tự suy diễn hoặc thêm kiến thức chung.\n" +
+                "- Không tự liệt kê nguồn. Hệ thống sẽ gắn nguồn." +
+                (voiceMode ? "\n- CHẾ ĐỘ THOẠI: Đây là câu trả lời được ĐỌC THÀNH TIẾNG. Mặc định trả lời 1–3 câu ngắn; nếu cậu chủ yêu cầu chi tiết thì trả lời đầy đủ. Không nói nguồn, file, dòng hay metadata." : "")
+        },
+        {
+            role: "user",
+            content: query
+        }
+    ];
+    const answer = voiceMode && onChunk
+        ? await chatStream(memoryMessages, {maxTokens: CONFIG.maxTokens, onChunk, signal})
+        : cleanAnswer((await chat(memoryMessages, {maxTokens: CONFIG.maxTokens, signal})).content);
+
+    if (!answer) {
+        throw new ModelOutputError("Model không trả về nội dung khi trả lời từ bộ nhớ.");
+    }
+
+    const sources = [...new Set(evidence.map(hit =>
+        "memory/" + hit.file + " (dòng " + (hit.line ?? "?") + ")"
+    ))];
+
+    return voiceMode ? compactVoiceAnswer(answer) : answer + "\n\nNguồn bộ nhớ: " + sources.join("; ");
+}
+
+
+// ========================================
+// MEMORY MANAGER - WRITE / UPDATE
+// ========================================
+
+// Thêm nội dung cuối file. Dùng append_file nếu server có; nếu không thì đọc rồi ghi đầy đủ.
+async function appendToFile(relPath, text) {
+    if (mcpTools.some(tool => tool.name === "append_file")) {
+        await callMcp("append_file", { path: relPath, content: text });
+        return;
+    }
+
+    const before = await readMemoryFile(relPath);
+
+    await callMcp("write_file", {
+        path: relPath,
+        content: before + text
+    });
+}
+
+async function appendEntry(file, text) {
+    const relPath = `memory/${file}`;
+
+    // Chỉ thêm đúng một dòng mới; không sinh nhiều dòng trống sau mỗi lần ghi.
+    const before = await readMemoryFile(relPath);
+    const updated = before.replace(/\s*$/u, "") + `\n- ${text}\n`;
+    await callMcp("write_file", { path: relPath, content: updated });
+
+    const after = await readMemoryFile(relPath);
+
+    if (!hasEntry(after, text)) {
+        throw new Error(`Không xác minh được nội dung trong ${relPath}.`);
+    }
+}
+
+async function replaceEntry(file, oldText, newText) {
+    const relPath = `memory/${file}`;
+    const before = await readMemoryFile(relPath);
+
+    if (countEntry(before, oldText) !== 1) {
+        throw new Error("Không tìm thấy đúng một mục cũ để cập nhật, chưa thay đổi gì.");
+    }
+
+    await callMcp("edit_file", {
+        path: relPath,
+        edits: [
+            {
+                oldText: `- ${oldText}`,
+                newText: `- ${newText}`
+            }
+        ]
+    });
+
+    const after = await readMemoryFile(relPath);
+
+    if (!hasEntry(after, newText) || hasEntry(after, oldText)) {
+        throw new Error(`Không xác minh được cập nhật trong ${relPath}.`);
+    }
+}
+
+async function appendIndex(file, text) {
+    const line = `- memory/${file}: ${text}`;
+    const index = await readMemoryFile(INDEX_PATH);
+
+    if (normalizeText(index).includes(normalizeText(line))) return;
+
+    await appendToFile(INDEX_PATH, `\n${line}\n`);
+
+    const after = await readMemoryFile(INDEX_PATH);
+
+    if (!normalizeText(after).includes(normalizeText(line))) {
+        throw new Error("Không xác minh được memory_index.md.");
+    }
+}
+
+
+function isProjectPriority(text) {
+    const t = String(text).toLocaleLowerCase("vi");
+
+    return /(?:dự án|jarvis|hệ thống)/iu.test(t) &&
+        /(?:ưu tiên|tập trung)/iu.test(t) &&
+        /(?:phát triển|xây dựng|triển khai)/iu.test(t);
+}
+
+function detectPriorityConflict(candidate, entries) {
+    if (!isProjectPriority(candidate.text)) {
+        return null;
+    }
+
+    const oldEntries = entries.filter(entry =>
+        entry.file === "projects.md" &&
+        isProjectPriority(entry.text)
+    );
+
+    if (oldEntries.length === 0) {
+        return null;
+    }
+
+    // Không tự chọn khi có nhiều ưu tiên cũ.
+    if (oldEntries.length > 1) {
+        return {
+            status: "ambiguous",
+            matches: oldEntries.map(entry => entry.text)
+        };
+    }
+
+    const old = oldEntries[0];
+
+    if (normalizeText(old.text) === normalizeText(candidate.text)) {
+        return {
+            status: "duplicate",
+            existing: old.text
+        };
+    }
+
+    return {
+        status: "update",
+        file: "projects.md",
+        oldText: old.text
+    };
+}
+
+// v5: similarity chỉ dùng chọn ứng viên; model phân tích quan hệ, KHÔNG được quyền ghi.
+function decideMemoryIntegrity(candidate, entries, best = null, bestScore = 0) {
+    const conflict = detectPriorityConflict(candidate, entries);
+    if (conflict) return conflict;
+    const exact = entries.find(entry => normalizeText(entry.text) === normalizeText(candidate.text));
+    if (exact) return { status: "duplicate", existing: exact.text };
+    return { status: "new", related: best?.text, similarity: bestScore };
+}
+
+const SEMANTIC_RELATION_PROMPT = `Phân tích quan hệ giữa hai câu ghi nhớ của cùng một dự án. Chỉ trả JSON:
+{"relation":"duplicate|independent|conflict|uncertain","reason":"..."}
+- duplicate: cùng một sự thật, không thêm chi tiết quan trọng.
+- independent: hai sự thật có thể cùng đúng, dù nói cùng công nghệ.
+- conflict: cùng một thuộc tính độc nhất nhưng giá trị khác nhau (ví dụ model đang dùng).
+- uncertain: không đủ căn cứ.
+- Không suy đoán; không coi similarity là bằng chứng xung đột.`;
+
+function validateRelation(data) {
+    return ["duplicate", "independent", "conflict", "uncertain"].includes(data?.relation)
+        ? data.relation : "uncertain";
+}
+
+// Các thuộc tính công nghệ độc lập không được coi là trùng hoặc xung đột.
+// Chỉ áp dụng khi nhận diện rõ cả hai phía; trường hợp còn lại vẫn cần đánh giá ngữ nghĩa.
+function memoryFactSlot(text) {
+    const t = String(text).toLocaleLowerCase("vi");
+    if (/(?:ưu tiên|tập trung).*(?:phát triển|triển khai)|(?:phát triển|triển khai).*(?:ưu tiên)/iu.test(t)) return "project.priority";
+    if (/(?:node\.?js|javascript|typescript)/iu.test(t) && /(?:agent|jarvis|dự án|hệ thống|phát triển|xây dựng|sử dụng|chạy)/iu.test(t)) return "agent.runtime";
+    if (/(?:lm studio|ollama)/iu.test(t)) return "model.host";
+    if (/(?:qwen|gemma|llama|mistral|deepseek)/iu.test(t) && /(?:model|mô hình|sử dụng|đang chạy|jarvis|dự án)/iu.test(t)) return "model.identity";
+    return null;
+}
+
+function isSameAgentRuntimeFact(a, b) {
+    if (memoryFactSlot(a) !== "agent.runtime" || memoryFactSlot(b) !== "agent.runtime") return false;
+    const node = /node\.?js|nodejs/iu;
+    if (!node.test(a) || !node.test(b)) return false;
+    // Không gộp câu có thông tin phiên bản, hoặc thông tin kỹ thuật khác.
+    const version = /\bv?\d+\.\d+(?:\.\d+)?\b/u;
+    if (version.test(a) || version.test(b)) return false;
+    const extra = /(?:express|typescript|npm|electron|react|mcp|lm studio|qwen|port|api|database|cơ sở dữ liệu)/iu;
+    if (extra.test(a) || extra.test(b)) return false;
+    return true;
+}
+
+function independentMemorySlots(newText, oldText) {
+    const a = memoryFactSlot(newText);
+    const b = memoryFactSlot(oldText);
+    return Boolean(a && b && a !== b);
+}
+
+async function judgeSemanticRelation(newText, oldText) {
+    const result = await chat([
+        { role: "system", content: SEMANTIC_RELATION_PROMPT },
+        { role: "user", content: JSON.stringify({ newFact: newText, existingFact: oldText }) }
+    ], { maxTokens: 160 });
+    return validateRelation(parseJsonObject(result.content || ""));
+}
+
+async function triage(candidates) {
+    const entries = await loadMemoryEntries();
+    let vectored = null;
+    try { vectored = await ensureVectors(entries); }
+    catch (error) { console.log(`[Memory Dedup] Không có embedding: ${error.message}`); }
+    const results = [];
+    for (const candidate of candidates) {
+        const base = decideMemoryIntegrity(candidate, entries);
+        if (base.status === "new") {
+            const equivalent = entries.find(e => isSameAgentRuntimeFact(candidate.text, e.text));
+            if (equivalent) { results.push({ ...candidate, status: "duplicate", existing: equivalent.text }); continue; }
+        }
+        if (base.status !== "new") { results.push({ ...candidate, ...base }); continue; }
+        if (!vectored?.length) { results.push({ ...candidate, status: "new" }); continue; }
+        let vector;
+        try { [vector] = await embedTexts([candidate.text], EMBED_DOC_PREFIX); }
+        catch { results.push({ ...candidate, status: "new" }); continue; }
+        const nearby = vectored.map(entry => ({ entry, score: cosine(vector, entry.vector) }))
+            .filter(x => x.score >= CONFIG.semanticDedupMin)
+            .sort((a,b) => b.score-a.score).slice(0, CONFIG.semanticMaxComparisons);
+        let outcome = { status: "new" };
+        for (const {entry} of nearby) {
+            if (independentMemorySlots(candidate.text, entry.text)) continue;
+            let relation = "uncertain";
+            try { relation = await judgeSemanticRelation(candidate.text, entry.text); }
+            catch (error) { diag("semantic", { reason: "judge_failed" }); }
+            if (relation === "duplicate" && !independentMemorySlots(candidate.text, entry.text)) { outcome = { status: "duplicate", existing: entry.text }; break; }
+            if (relation === "conflict") {
+                // Không thay thế dựa trên model: cần quy tắc slot xác định hoặc duyệt thủ công.
+                outcome = { status: "ambiguous", matches: [entry.text], reason: "possible_conflict" };
+                break;
+            }
+            // Không đủ bằng chứng không đồng nghĩa với xung đột.
+            // Bỏ qua mục này, tiếp tục so sánh với các ứng viên khác.
+            if (relation === "uncertain") continue;
+        }
+        results.push({ ...candidate, ...outcome });
+    }
+    return results;
+}
+
+
+async function updateIndexAfterReplace(file, oldText, newText) {
+    const index = await readMemoryFile(INDEX_PATH);
+    const oldLine = "- memory/" + file + ": " + oldText;
+    const newLine = "- memory/" + file + ": " + newText;
+
+    if (!index.includes(oldLine)) {
+        await appendIndex(file, newText);
+        return;
+    }
+
+    const updated = index.replace(oldLine, newLine);
+
+    await callMcp("write_file", {
+        path: INDEX_PATH,
+        content: updated
+    });
+
+    const after = await readMemoryFile(INDEX_PATH);
+
+    if (!after.includes(newLine)) {
+        throw new Error("Không xác minh được cập nhật chỉ mục.");
+    }
+}
+
+// Ghi các mục đã được duyệt. Mỗi mục được xác minh riêng.
+async function commit(items) {
+    await loadMemoryRules();
+
+    const lines = [];
+
+    for (const item of items) {
+        try {
+            // Recheck state at approval time, not only when proposing.
+            const current = await loadMemoryEntries();
+            if (item.status === "new" && current.some(entry =>
+                normalizeText(entry.text) === normalizeText(item.text)
+            )) {
+                lines.push(`Đã tồn tại, bỏ qua: ${item.text}`);
+                continue;
+            }
+            if (item.status === "update") {
+                const conflict = detectPriorityConflict(item, current);
+                if (!conflict || conflict.status !== "update" ||
+                    conflict.file !== item.file ||
+                    normalizeText(conflict.oldText) !== normalizeText(item.oldText)) {
+                    lines.push(`Thông tin nền đã thay đổi hoặc không còn khớp, chưa cập nhật: ${item.text}`);
+                    continue;
+                }
+            }
+            if (item.status === "new") {
+                const [rechecked] = await triage([item]);
+                if (rechecked.status !== "new") {
+                    lines.push(`Dữ liệu thay đổi hoặc có mục tương tự; chưa ghi: ${item.text}`);
+                    continue;
+                }
+                await appendEntry(item.file, item.text);
+                lines.push(`Đã lưu vào ${item.file}: ${item.text}`);
+            } else if (item.status === "update") {
+                await replaceEntry(item.file, item.oldText, item.text);
+                lines.push(`Đã cập nhật ${item.file}: "${item.oldText}" → "${item.text}"`);
+            }
+        } catch (error) {
+            lines.push(`Không lưu được: ${item.text}. Lý do: ${error.message}`);
+            continue;
+        }
+
+        try {
+            if (item.status === "update") {
+                await updateIndexAfterReplace(
+                    item.file,
+                    item.oldText,
+                    item.text
+                );
+            } else {
+                await appendIndex(item.file, item.text);
+            }
+        } catch (error) {
+            lines.push(`Đã ghi nội dung nhưng chưa cập nhật được chỉ mục: ${error.message}`);
+        }
+        try {
+            const event = JSON.stringify({
+                at: new Date().toISOString(),
+                action: item.status,
+                file: item.file,
+                oldText: item.status === "update" ? item.oldText : null,
+                newText: item.text
+            });
+            await appendToFile("memory/change_history.jsonl", event + "\n");
+        } catch (error) {
+            lines.push(`Cảnh báo: chưa ghi được lịch sử thay đổi: ${error.message}`);
+        }
+    }
+
+    return lines.join("\n");
+}
+
+// Yêu cầu lưu rõ ràng: lưu ngay nếu mới, hỏi lại nếu có thể là cập nhật.
+let pendingItems = [];
+
+async function handleExplicitWrite(content) {
+    if (!content) {
+        return "Không xác định được nội dung cần ghi nhớ.";
+    }
+
+    const reason = findSensitive(content);
+
+    if (reason) return reason;
+
+    const [item] = await triage([
+        {
+            text: content,
+            file: classifyMemory(content)
+        }
+    ]);
+
+    if (item.status === "duplicate") {
+        return "Thông tin này đã có trong bộ nhớ. Tôi không ghi thêm bản trùng lặp.";
+    }
+
+    if (item.status === "ambiguous") {
+        return "Tôi phát hiện ký ức có thể trùng hoặc xung đột: " +
+            item.matches.join("; ") +
+            ". Tôi chưa ghi. Cậu chủ hãy nói rõ muốn giữ cả hai hay thay thế mục cũ.";
+    }
+
+    if (item.status === "update") {
+        setPending([item]);
+
+        return `Trong bộ nhớ đã có thông tin gần giống: "${item.oldText}". Cậu chủ muốn thay bằng "${item.text}" không? Trả lời "có" để cập nhật, "không" để giữ nguyên.`;
+    }
+
+    return commit([item]);
+}
+
+// ========================================
+// MEMORY EXTRACTION (đề xuất, chờ người dùng duyệt)
+// ========================================
+
+const EXTRACT_PROMPT = `Bạn là bộ trích xuất bộ nhớ của JARVIS. Chỉ trả về JSON hợp lệ, không có văn bản khác, không có markdown.
+
+Nhiệm vụ: từ tin nhắn của người dùng, tìm thông tin ổn định, có giá trị lâu dài (hồ sơ, sở thích, mục tiêu, dự án, quyết định quan trọng) mà người dùng đã nói trực tiếp.
+
+Không lấy: câu hỏi, lời chào, cảm xúc tạm thời, việc làm trong ngày, suy đoán, thông tin không được nói rõ.
+Không lấy: mật khẩu, khóa API, token, số giấy tờ, số tài khoản, thông tin sức khỏe, tôn giáo, chính kiến, thu nhập.
+
+Định dạng:
+{"candidates":[{"text":"nội dung ngắn gọn, viết ở dạng khẳng định","file":"profile|preferences|goals|projects|conversation_log","evidence":"đoạn nguyên văn trong tin nhắn chứng minh","sensitive":false}]}
+
+Nếu không có gì đáng lưu, trả về {"candidates":[]}. Tối đa 3 mục.`;
+
+// Model trả về category ngắn; code ánh xạ sang tên file. Chấp nhận cả "projects" lẫn "projects.md".
+const CATEGORY_TO_FILE = {
+    profile: "profile.md",
+    preferences: "preferences.md",
+    goals: "goals.md",
+    projects: "projects.md",
+    conversation_log: "conversation_log.md"
+};
+
+function normalizeCategory(value) {
+    if (typeof value !== "string") return null;
+
+    const key = value.trim().toLowerCase().replace(/\.md$/, "");
+
+    return CATEGORY_TO_FILE[key] || null;
+}
+
+function diag(stage, info = {}) {
+    if (!CONFIG.debugMemory) return;
+
+    console.log(`[Memory Diag] ${stage} ${JSON.stringify(info)}`);
+}
+
+function countBy(items) {
+    return items.reduce((acc, item) => {
+        acc[item] = (acc[item] || 0) + 1;
+        return acc;
+    }, {});
+}
+
+// Kiểm tra cấu trúc phản hồi của model. Không dùng reasoning_content làm dữ liệu.
+function readModelJson(message) {
+    const content = typeof message?.content === "string" ? cleanAnswer(message.content) : "";
+
+    if (!content) return { ok: false, reason: "empty_content" };
+
+    const parsed = parseJsonObject(content);
+
+    if (!parsed) return { ok: false, reason: "json_parse_failed" };
+
+    return { ok: true, parsed };
+}
+
+// Thuần: không gọi mạng, dễ kiểm thử.
+function validateCandidates(parsed, userText) {
+    if (!parsed || !Array.isArray(parsed.candidates)) {
+        return { proposed: 0, accepted: [], reasons: ["bad_schema"] };
+    }
+
+    const list = parsed.candidates.slice(0, 3);
+    const userNormalized = normalizeText(userText);
+    const accepted = [];
+    const reasons = [];
+
+    for (const raw of list) {
+        if (!raw || typeof raw.text !== "string") { reasons.push("no_text"); continue; }
+
+        const text = raw.text.trim();
+
+        if (text.length < 5 || text.length > 300) { reasons.push("bad_length"); continue; }
+
+        const file = normalizeCategory(raw.file);
+
+        if (!file) { reasons.push("bad_category"); continue; }
+        if (raw.sensitive === true) { reasons.push("flagged_sensitive"); continue; }
+        if (findSensitive(text, { automatic: true })) { reasons.push("sensitive_pattern"); continue; }
+        if (TRANSIENT_RE.test(text)) { reasons.push("transient"); continue; }
+        if (typeof raw.evidence !== "string") { reasons.push("no_evidence"); continue; }
+
+        const evidence = normalizeText(raw.evidence);
+
+        if (evidence.length < 4 || !userNormalized.includes(evidence)) {
+            reasons.push("evidence_not_in_message");
+            continue;
+        }
+
+        accepted.push({ text, file, evidence: raw.evidence });
+    }
+
+    return { proposed: list.length, accepted, reasons };
+}
+
+async function extractCandidates(userText) {
+    diag("extract", { stage: "start", chars: userText.length });
+
+    const message = await chat([
+        { role: "system", content: EXTRACT_PROMPT },
+        { role: "user", content: userText }
+    ], { maxTokens: CONFIG.extractMaxTokens });
+
+    diag("extract", {
+        stage: "response",
+        finish: message.finishReason,
+        hasContent: typeof message.content === "string" && message.content.trim().length > 0,
+        hasReasoning: typeof message.reasoning_content === "string" && message.reasoning_content.trim().length > 0
+    });
+
+    if (message.finishReason === "length") {
+        diag("extract", { stage: "warning", reason: "hit_token_limit" });
+    }
+
+    const read = readModelJson(message);
+
+
+    if (!read.ok) {
+        diag("extract", { stage: "parse", ok: false, reason: read.reason });
+        return [];
+    }
+
+    const { proposed, accepted, reasons } = validateCandidates(read.parsed, userText);
+
+    diag("extract", {
+        stage: "validate",
+        proposed,
+        accepted: accepted.length,
+        rejected: countBy(reasons)
+    });
+
+    return accepted;
+}
+
+function shouldExtract(input) {
+    const text = input.trim();
+    if (isMcpToolQuestion(text)) return false;
+
+    if (text.length < CONFIG.extractMinChars) return false;
+    if (/\?\s*$/.test(text)) return false;
+    if (extractMemoryContent(text)) return false;
+    if (isMemoryQuestion(text)) return false;
+    if (requiresFileTools(text) || requiresTimeTool(text)) return false;
+
+    return true;
+}
+
+async function proposeFromConversation(userText) {
+    const candidates = await extractCandidates(userText);
+
+    if (candidates.length === 0) return null;
+
+    const classified = await triage(candidates);
+
+    const ambiguous = classified.filter(item => item.status === "ambiguous");
+
+    if (ambiguous.length > 0) {
+        return "Tôi phát hiện thông tin có thể trùng hoặc mâu thuẫn: " +
+            ambiguous.flatMap(x => x.matches || []).join("; ") + ". Chưa có gì được lưu.";
+    }
+
+    const items = classified.filter(item => item.status !== "duplicate");
+
+    if (items.length === 0) return null;
+
+    setPending(items);
+
+    const list = pendingItems
+        .map(item => item.status === "update"
+            ? `${item.no}. Cập nhật: "${item.oldText}" → "${item.text}"`
+            : `${item.no}. ${item.text}`)
+        .join("\n");
+
+    return `Tôi thấy có vài điều đáng lưu:\n${list}\nCậu chủ trả lời "lưu" để lưu tất cả, "lưu 1,2" để chọn, hoặc "không" để bỏ qua.`;
+}
+
+// Trả về chuỗi nếu input là phản hồi cho đề xuất; null nếu không phải (và bỏ đề xuất cũ).
+function parseApproval(input) {
+    const text = input.trim().toLowerCase();
+
+    if (/^(lưu|có|ok|okay|đồng ý|cập nhật|yes|y)$/.test(text)) return { type: "all" };
+    if (/^(không|khong|bỏ|bỏ qua|thôi|no|n)$/.test(text)) return { type: "none" };
+
+    const match = text.match(/^lưu\s+([\d,\s]+)$/);
+
+    if (match) {
+        const nums = match[1].split(/[,\s]+/).filter(Boolean).map(Number);
+        return { type: "some", nums };
+    }
+
+    return null;
+}
+
+const PENDING_TURNS = CONFIG.pendingTurns;
+
+function setPending(items) {
+    pendingItems = items.map((item, index) => ({
+        ...item,
+        no: index + 1,
+        ttl: PENDING_TURNS
+    }));
+}
+
+// Thuần: quyết định phải làm gì với đề xuất, không thay đổi trạng thái.
+function resolvePendingDecision(pending, input) {
+    if (pending.length === 0) return { action: "none" };
+
+    const approval = parseApproval(input);
+
+    if (!approval) return { action: "keep" };
+    if (approval.type === "none") return { action: "reject" };
+
+    const items = approval.type === "all"
+        ? pending
+        : pending.filter(item => approval.nums.includes(item.no));
+
+    if (items.length === 0) return { action: "invalid_selection" };
+
+    return { action: "approve", items };
+}
+
+// Mỗi lượt không liên quan trừ một lượt sống; hết lượt thì đề xuất tự hết hạn.
+function ageItemsOneTurn() {
+    const before = pendingItems.length;
+
+    pendingItems = pendingItems
+        .map(item => ({ ...item, ttl: item.ttl - 1 }))
+        .filter(item => item.ttl > 0);
+
+    if (before !== pendingItems.length) {
+        diag("pending", { stage: "expired", count: before - pendingItems.length });
+    }
+}
+
+
+function isMemoryDecisionStatement(input) {
+    const text = stripJarvisPrefix(input)
+        .trim()
+        .toLocaleLowerCase("vi");
+
+    // Không xử lý câu hỏi như quyết định.
+    if (text.includes("?")) return false;
+
+    const decision =
+        /(?:^|\s)(?:từ giờ|từ nay|kể từ giờ|kể từ nay|bắt đầu từ giờ|quyết định|chuyển sang|thay đổi ưu tiên)/iu.test(text);
+
+    const project =
+        /(?:dự án|jarvis|hệ thống|chúng ta)/iu.test(text);
+
+    const priority =
+        /(?:ưu tiên|tập trung|phát triển|triển khai)/iu.test(text);
+
+    return decision && project && priority;
+}
+
+// Semantic intent: model chỉ phân loại, không có quyền ghi bộ nhớ.
+const SEMANTIC_INTENT_PROMPT = `Bạn phân tích ý định ghi nhớ của người dùng. Chỉ xuất JSON hợp lệ:
+{"intent":"update_priority|unclear_priority|none","new_value":null,"evidence":null}
+- update_priority: người dùng nói rõ ưu tiên phát triển MỚI của dự án/JARVIS.
+- unclear_priority: người dùng muốn đổi/dừng/hoãn ưu tiên nhưng KHÔNG nói rõ ưu tiên mới.
+- none: các trường hợp khác, gồm câu hỏi, lệnh thao tác file, ví dụ giả định, trích dẫn, phủ định ý định thay đổi.
+- new_value là tên lĩnh vực được nói trực tiếp, không tự suy diễn. evidence là đoạn trích nguyên văn chứng minh new_value.
+- Không suy đoán giá trị mới từ lịch sử hay bộ nhớ.`;
+
+function isPotentialMemoryDecision(input) {
+    const t = stripJarvisPrefix(input).trim().toLocaleLowerCase("vi");
+    if (!t || /\?\s*$/.test(t) || extractMemoryContent(t)) return false;
+    if (/^(?:ví dụ|giả sử|nếu như|hãy viết|dịch|giải thích|phân tích|đọc file|mở file|tạo file|sửa file)/iu.test(t)) return false;
+    return /(?:từ giờ|từ nay|kể từ|đổi ý|chuyển sang|tạm gác|để sau|ưu tiên|tập trung|trước đã|quyết định)/iu.test(t) &&
+        /(?:dự án|jarvis|chúng ta|hệ thống|memory|bộ nhớ|voice|giọng nói|phát triển|phần)/iu.test(t);
+}
+
+function validateSemanticIntent(parsed, input) {
+    if (!parsed || typeof parsed !== "object") return { intent: "none" };
+    if (parsed.intent === "unclear_priority") return { intent: "unclear_priority" };
+    if (parsed.intent !== "update_priority") return { intent: "none" };
+    const value = typeof parsed.new_value === "string" ? parsed.new_value.trim() : "";
+    const evidence = typeof parsed.evidence === "string" ? parsed.evidence.trim() : "";
+    const original = stripJarvisPrefix(input).toLocaleLowerCase("vi");
+    if (!value || value.length > 90 || evidence.length < 3 ||
+        !original.includes(evidence.toLocaleLowerCase("vi"))) {
+        return { intent: "unclear_priority" };
+    }
+    // Không nhận giá trị chỉ có trong suy luận của model.
+    const normalizedValue = value.toLocaleLowerCase("vi");
+    if (!original.includes(normalizedValue)) {
+        return { intent: "unclear_priority" };
+    }
+    return { intent: "update_priority", newValue: value, evidence };
+}
+
+// Lớp dự phòng xác định rõ ràng: không cho model "none" nuốt mất
+// một quyết định mà người dùng vừa trực tiếp nói.
+function resolvePriorityFallback(input) {
+    const t = stripJarvisPrefix(input).trim().toLocaleLowerCase("vi");
+    if (!isPotentialMemoryDecision(input)) return { intent: "none" };
+    const change = /(?:tạm gác|để sau|đổi ý|chuyển sang|tập trung|ưu tiên|trước đã|trước\b|từ giờ|từ nay)/iu.test(t);
+    if (!change) return { intent: "none" };
+    const focusMemory = /(?:tập trung|ưu tiên|làm|phát triển|hoàn thiện)\s+(?:(?:vào|làm|phần)\s+)?(?:bộ nhớ|memory retrieval)/iu.test(t);
+    const focusVoice = /(?:tập trung|ưu tiên|làm|phát triển|hoàn thiện)\s+(?:(?:vào|làm|phần)\s+)?(?:voice interaction|giọng nói)/iu.test(t);
+    const deferredMemory = /(?:tạm gác|để sau|hoãn)\s+(?:phần\s+)?(?:bộ nhớ|memory retrieval)/iu.test(t);
+    const deferredVoice = /(?:tạm gác|để sau|hoãn)\s+(?:phần\s+)?(?:voice|giọng nói)/iu.test(t) || /(?:voice|giọng nói)\s+để sau/iu.test(t);
+    if (focusMemory && !deferredMemory && !focusVoice) {
+        return { intent: "update_priority", newValue: "Memory Retrieval", evidence: input };
+    }
+    if (focusVoice && !deferredVoice && !focusMemory) {
+        return { intent: "update_priority", newValue: "Voice Interaction", evidence: input };
+    }
+    // Có quyết định hoãn, nhưng không có ưu tiên thay thế rõ ràng.
+    if (deferredVoice || deferredMemory || /đổi ý/iu.test(t)) {
+        return { intent: "unclear_priority" };
+    }
+    return { intent: "none" };
+}
+
+async function classifySemanticIntent(input) {
+    const response = await chat([
+        { role: "system", content: SEMANTIC_INTENT_PROMPT },
+        { role: "user", content: stripJarvisPrefix(input) }
+    ], { maxTokens: 180 });
+    const parsed = parseJsonObject(response.content || "");
+    const validated = validateSemanticIntent(parsed, input);
+    const fallback = resolvePriorityFallback(input);
+    // Quyết định có cấu trúc rõ ràng ưu tiên hơn kết quả không chắc của model.
+    if (fallback.intent !== "none") return fallback;
+    return validated;
+}
+
+async function proposeSemanticPriority(input) {
+    const intent = await classifySemanticIntent(input);
+    if (intent.intent === "none") return { handled: false };
+    if (intent.intent === "unclear_priority") {
+        return { handled: true, reply: "Cậu chủ muốn đổi ưu tiên phát triển sang phần nào? Tôi chưa ghi gì vào bộ nhớ." };
+    }
+    const candidate = {
+        file: "projects.md",
+        text: `Dự án sẽ ưu tiên phát triển ${intent.newValue}`,
+        evidence: intent.evidence
+    };
+    const classified = await triage([candidate]);
+    const item = classified[0];
+    if (!item) return { handled: true, reply: "Tôi chưa xác định được thông tin cần lưu." };
+    if (item.status === "ambiguous") {
+        return { handled: true, reply: "Có ký ức tương tự hoặc xung đột. Cậu chủ cần xác định mục nào sẽ được thay thế; tôi chưa ghi gì." };
+    }
+    if (item.status === "duplicate") {
+        return { handled: true, reply: "Ưu tiên này đã có trong bộ nhớ; tôi không lưu trùng." };
+    }
+    setPending([item]);
+    const detail = item.status === "update"
+        ? `Cập nhật: "${item.oldText}" → "${item.text}"`
+        : `Lưu mới: "${item.text}"`;
+    return { handled: true, reply: `${detail}\nCậu chủ trả lời "lưu" để xác nhận hoặc "không" để hủy.` };
+}
+
+// v5: bảo trì và sao lưu dữ liệu, không cần LM Studio.
+async function memoryMaintenance(mode) {
+    await loadMemoryRules();
+    const entries = await loadMemoryEntries();
+    const groups = new Map();
+    for (const entry of entries) {
+        const key = normalizeText(entry.text);
+        groups.set(key, [...(groups.get(key) || []), entry]);
+    }
+    const duplicates = [...groups.values()].filter(group => group.length > 1);
+    if (mode === "audit") {
+        return `Đã kiểm tra ${entries.length} mục; ${duplicates.length} nhóm trùng văn bản. Không thay đổi dữ liệu.` +
+            (duplicates.length ? "\n" + duplicates.map(group => group.map(e => `${e.file}:${e.line}`).join(", ")).join("\n") : "");
+    }
+    if (mode === "backup") {
+        const backupDir = path.join(CONFIG.projectDir, "memory_backups");
+        await fs.promises.mkdir(backupDir, { recursive: true });
+        const name = `memory_${new Date().toISOString().replace(/[:.]/g, "-")}`;
+        const dir = path.join(backupDir, name);
+        await fs.promises.mkdir(dir);
+        for (const file of [...MEMORY_FILES, "memory_index.md", "MEMORY_RULES.md", "change_history.jsonl"]) {
+            const src = path.join(CONFIG.projectDir, "memory", file);
+            try { await fs.promises.copyFile(src, path.join(dir, file)); }
+            catch (error) { if (error.code !== "ENOENT") throw error; }
+        }
+        return `Đã sao lưu bộ nhớ vào ${dir}`;
+    }
+    return "Lệnh bảo trì không hợp lệ.";
+}
+
+function isMcpToolQuestion(input) {
+    const text = stripJarvisPrefix(input).trim();
+    return /^\/tools$/i.test(text) ||
+        /(?:công cụ|tools?).*(?:mcp|filesystem)|(?:mcp|filesystem).*(?:công cụ|tools?)/iu.test(text);
+}
+
+const HISTORY_PATH = path.join(CONFIG.projectDir, "data", "conversation_history.json");
+function readHistory() {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8"));
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(m => m && ["user", "assistant"].includes(m.role) && typeof m.content === "string")
+            .slice(-CONFIG.historyTurns * 2);
+    } catch (error) {
+        if (error.code !== "ENOENT") console.warn("[History] Không đọc được lịch sử:", error.message);
+        return [];
+    }
+}
+function saveHistory(history) {
+    const dir = path.dirname(HISTORY_PATH);
+    fs.mkdirSync(dir, {recursive:true});
+    const temp = HISTORY_PATH + ".tmp-" + process.pid;
+    try {
+        fs.writeFileSync(temp, JSON.stringify(history.slice(-CONFIG.historyTurns * 2), null, 2), {encoding:"utf8", flag:"w"});
+        fs.renameSync(temp, HISTORY_PATH);
+    } finally { try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch {} }
+}
+function commandReply(input) {
+    const cmd = input.trim().toLowerCase();
+    if (cmd === "/tools") return listMcpTools();
+    if (cmd === "/help") return "Lệnh: /help, /tools, /status, /history clear, /memory audit, /memory backup, exit";
+    if (cmd === "/status") return `JARVIS v7.0 | MCP: ${mcpTools.length} công cụ | LM Studio SDK | Memory: ${CONFIG.autoExtract ? "on" : "off"} | History: ${readHistory().length / 2} lượt`;
+    if (cmd.startsWith("/")) return `Lệnh không hợp lệ: ${input}. Gõ /help để xem lệnh.`;
+    return null;
+}
+function toolCallCache() {
+    const cache = new Map();
+    return async (name, args, fn) => {
+        const key = JSON.stringify([name, args]);
+        if (cache.has(key)) { console.log(`[MCP CACHE HIT] ${name}`); return cache.get(key); }
+        const promise = Promise.resolve().then(fn);
+        cache.set(key, promise);
+        try { return await promise; } catch (e) { cache.delete(key); throw e; }
+    };
+}
+
+function listMcpTools() {
+    if (!mcpTools.length) return "Chưa có công cụ MCP nào được kết nối.";
+    return `Đã kết nối ${mcpTools.length} công cụ MCP:\n` +
+        mcpTools.map((item, index) => `${index + 1}. ${item.name}`).join("\n");
+}
+
+// ========================================
+// JARVIS v6 - LM STUDIO SDK AGENT + MCP GATEWAY
+// ========================================
+let sdkCache;
+async function getSdk() {
+    if (!sdkCache) {
+        const [{ LMStudioClient, tool }, { z }] = await Promise.all([
+            import("@lmstudio/sdk"), import("zod")
+        ]);
+        const lm = new LMStudioClient();
+        sdkCache = { tool, z, model: await lm.llm.model() };
+    }
+    return sdkCache;
+}
+
+function safeProjectPath(value, forWrite = false) {
+    if (typeof value !== "string" || !value.trim()) throw new Error("Thiếu đường dẫn.");
+    const root = path.resolve(CONFIG.projectDir);
+    const resolved = path.resolve(root, value);
+    const rel = path.relative(root, resolved);
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+        throw new Error("Đường dẫn nằm ngoài thư mục dự án.");
+    }
+    // Chặn symlink dẫn ra ngoài thư mục dự án; với file mới, kiểm tra thư mục cha gần nhất tồn tại.
+    let ancestor = resolved;
+    while (!fs.existsSync(ancestor)) {
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) throw new Error("Không xác minh được đường dẫn.");
+        ancestor = parent;
+    }
+    const realRoot = fs.realpathSync(root);
+    const realAncestor = fs.realpathSync(ancestor);
+    const realRel = path.relative(realRoot, realAncestor);
+    if (realRel === ".." || realRel.startsWith(".." + path.sep) || path.isAbsolute(realRel)) {
+        throw new Error("Đường dẫn liên kết ra ngoài thư mục dự án.");
+    }
+    if (forWrite) {
+        if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) throw new Error("Không ghi qua symlink.");
+        const memoryRoot = path.join(root, "memory");
+        const memRel = path.relative(memoryRoot, resolved);
+        if (memRel === "" || (!memRel.startsWith(".." + path.sep) && memRel !== ".." && !path.isAbsolute(memRel))) {
+            throw new Error("Agent không được ghi trực tiếp vào memory/. Hãy dùng Memory Manager.");
+        }
+        const realMemory = fs.existsSync(memoryRoot) ? fs.realpathSync(memoryRoot) : memoryRoot;
+        const realMemRel = path.relative(realMemory, realAncestor);
+        if (realMemRel === "" || (!realMemRel.startsWith(".." + path.sep) && realMemRel !== ".." && !path.isAbsolute(realMemRel))) {
+            throw new Error("Không được ghi vào memory/ qua đường dẫn liên kết.");
+        }
+    }
+    return resolved;
+}
+
+function finalMessageText(message) {
+    let value = "";
+    try { value = typeof message.getText === "function" ? message.getText() : ""; } catch {}
+    if (!value && typeof message.content === "string") value = message.content;
+    if (!value) value = String(message.toString?.() ?? "");
+    // SDK Qwen có thể chứa synthetic reasoning marker trong toString().
+    const marker = /__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_[^\s]*__/g;
+    if (marker.test(value)) value = value.slice(value.lastIndexOf("__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_")).replace(/^__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_[^\s]*__/, "");
+    value = value.replace(/^assistant:\s*/i, "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    // Không đưa suy luận vào câu trả lời nếu model không tách được nội dung cuối.
+    if (/^(Okay,|Let me|First, I'll|I need to)/i.test(value)) return "";
+    return value;
+}
+
+async function runSdkAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined) {
+    if (voiceMode && onChunk &&
+        !requiresFileTools(userInput) &&
+        !requiresTimeTool(userInput)) {
+
+        const started = Date.now();
+        const answer = await chatStream([
+            {
+                role: "system",
+                content: SYSTEM_PROMPT +
+                    "\nTra loi thoai ngan gon, 1-3 cau, khong Markdown."
+            },
+            ...history.slice(-CONFIG.historyTurns * 2),
+            {
+                role: "user",
+                content: userInput
+            }
+        ], {
+            maxTokens: CONFIG.maxTokens,
+            onChunk,
+            signal
+        });
+
+        console.log(`[PERF VOICE FAST] ${Date.now() - started}ms`);
+        return answer;
+    }
+
+    const { tool, z, model } = await getSdk();
+    const wantsFiles = requiresFileTools(userInput);
+    const wantsTime = requiresTimeTool(userInput);
+    const available = new Set(mcpTools.map(x => x.name));
+    const agentTools = [];
+    const cachedTool = toolCallCache();
+    const started = Date.now();
+    let toolCalls = 0;
+    const wrap = (name, description, parameters, fn) => {
+        agentTools.push(tool({ name, description, parameters, implementation: fn }));
+    };
+    if (wantsFiles && available.has("read_text_file")) {
+        wrap("read_text_file", "Đọc file văn bản trong thư mục dự án.", {
+            path: z.string().describe("Đường dẫn tương đối hoặc tuyệt đối trong dự án")
+        }, async ({path: file}) => {
+            toolCalls++;
+            return cachedTool("read_text_file", {path: safeProjectPath(file)}, async () => {
+                console.log("[MCP CALL] read_text_file:", file);
+                return extractText(await callMcp("read_text_file", {path: safeProjectPath(file)}));
+            });
+        });
+    }
+    if (wantsFiles && available.has("list_directory")) {
+        wrap("list_directory", "Liệt kê file và thư mục trong dự án.", {
+            path: z.string().describe("Đường dẫn thư mục, dùng '.' cho thư mục gốc")
+        }, async ({path: dir}) => {
+            console.log("[MCP CALL] list_directory:", dir);
+            toolCalls++;
+            return cachedTool("list_directory", {path: safeProjectPath(dir)}, async () => formatToolResult(await callMcp("list_directory", {path: safeProjectPath(dir)})));
+        });
+    }
+    if (wantsFiles && available.has("write_file")) {
+        wrap("write_file", "Tạo hoặc ghi file trong dự án, không được ghi memory/. Chỉ dùng khi người dùng yêu cầu rõ.", {
+            path: z.string(), content: z.string()
+        }, async ({path: file, content}) => {
+            if (!/(?:ghi|tạo|lưu|sửa|chỉnh)/iu.test(userInput)) throw new Error("Người dùng chưa yêu cầu ghi file rõ ràng.");
+            const target = safeProjectPath(file, true);
+            if (fs.existsSync(target)) throw new Error("File đã tồn tại. V6 không tự ghi đè; hãy chỉnh thủ công hoặc dùng bản sao.");
+            console.log("[MCP CALL] write_file:", target);
+            return formatToolResult(await callMcp("write_file", {path: target, content}));
+        });
+    }
+    if (wantsTime) {
+        wrap("get_time", "Lấy ngày giờ hiện tại từ máy tính.", {}, async () => executeLocalTool("get_time"));
+    }
+    const transcript = history.slice(-CONFIG.historyTurns * 2)
+        .map(m => `${m.role === "user" ? "Cậu chủ" : "JARVIS"}: ${m.content}`).join("\n");
+    const prompt = `${SYSTEM_PROMPT}${voiceMode ? "\nCHẾ ĐỘ THOẠI: Trả lời ngắn gọn, thường 1–3 câu, không Markdown, không trích nguồn; nếu cậu chủ yêu cầu chi tiết thì trả lời đủ ý.\n" : ""}\nLỊCH SỬ GẦN ĐÂY:\n${transcript || "(trống)"}\n\nCẬU CHỦ: ${userInput}\n\nChỉ trả lời nội dung cuối cùng bằng tiếng Việt.`;
+    if (voiceMode && onChunk && agentTools.length === 0) {
+        return chatStream([
+            {role: "system", content: SYSTEM_PROMPT + "\nTrả lời giọng nói bằng tiếng Việt, ngắn gọn, không dẫn nguồn, không Markdown."},
+            {role: "user", content: prompt}
+        ], {maxTokens: CONFIG.maxTokens, onChunk, signal});
+    }
+    let answer = "";
+    await model.act(prompt, agentTools, {
+        onMessage(message) {
+            const role = message.getRole?.();
+            if (role === "assistant") {
+                const candidate = finalMessageText(message);
+                if (candidate) answer = candidate;
+            }
+        }
+    });
+    console.log(`[PERF] ${Date.now() - started}ms | SDK tool requests: ${toolCalls}`);
+    throwIfAborted(signal);
+    if (!answer) {
+        throw new ModelOutputError("Model không trả về nội dung cuối. Kiểm tra LM Studio và model đang tải.");
+    }
+    // SDK không stream token; phát toàn bộ câu trả lời như một đoạn để TTS vẫn bắt đầu được.
+    if (voiceMode && onChunk) onChunk(answer);
+    return answer;
+}
+
+// ========================================
+// AGENT LOOP
+// ========================================
+
+async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined) {
+
+    // Semantic Computer Use
+    const originalInput = userInput;
+    const normalizedInput = stripJarvisPrefix(userInput).trim();
+
+    const actionLike = /^(?:(?:ben|jarvis)[,:\s]+)?(?:hãy\s+|giúp tôi\s+|ông\s+|có thể\s+)*(?:mở|khởi động|chạy|tạo|copy|sao chép|ghi chú)/iu.test(normalizedInput);
+
+    const exactAction = /^(?:hãy\s+)?(?:(?:mở|khởi động|chạy)\s+(?:notepad|calculator|máy tính|paint|file explorer|task manager)[.!?]*$|mở\s+(?:note|ghi chú)(?:\s+(?:mới nhất|gần nhất))?[.!?]*$|(?:tạo note|tạo ghi chú|ghi chú|copy|sao chép)\s*[:：]?\s+.+)/isu.test(normalizedInput);
+
+    if (actionLike && !exactAction) {
+        const result = await chat([
+            {
+                role: "system",
+                content: `You classify Vietnamese computer commands, including speech recognition errors.
+
+Return JSON only:
+{"action":"open_app|create_note|open_note|copy_text|none","app":"","text":""}
+
+Allowed apps: notepad, calculator, paint, file explorer, task manager.
+
+Examples:
+"Mo not bac" or "mở nốt bác" means open_app, notepad.
+"tạo gửi chú" can mean create_note.
+"mở note" means open_note.
+
+Preserve note and clipboard content.
+Never invent missing content.
+Do not execute questions, hypothetical requests, negated commands or ambiguous requests.
+Never allow installation, deletion, shell commands or system changes.
+If uncertain, return action none.`
+            },
+            {
+                role: "user",
+                content: normalizedInput
+            }
+        ], {maxTokens: 180, signal});
+
+        throwIfAborted(signal);
+
+        const intent = parseJsonObject(result.content || "");
+
+        const allowedApps = new Set([
+            "notepad",
+            "calculator",
+            "paint",
+            "file explorer",
+            "task manager"
+        ]);
+
+        const app = String(intent?.app || "").toLowerCase().trim();
+        const text = String(intent?.text || "").trim();
+
+        if (intent?.action === "open_app" && allowedApps.has(app)) {
+            userInput = "mở " + app;
+        } else if (intent?.action === "open_note") {
+            userInput = "mở note";
+        } else if (intent?.action === "create_note" && text && text.length <= 4000) {
+            userInput = "tạo ghi chú " + text;
+        } else if (intent?.action === "copy_text" && text && text.length <= 4000) {
+            userInput = "copy " + text;
+        } else {
+            return "Tôi chưa xác định được thao tác. Cậu chủ nói rõ hơn nhé.";
+        }
+
+        console.log("[SEMANTIC CONTROL]", originalInput, "=>", userInput);
+    }
+
+    const computerCommand = stripJarvisPrefix(userInput)
+        .trim()
+        .replace(/[.!?]+$/u, "");
+
+    const openMatch = computerCommand.match(
+        /^(?:hãy\s+)?(?:mở|khởi động|chạy)\s+(.+)$/iu
+    );
+
+    if (openMatch) {
+        const target = openMatch[1]
+            .trim()
+            .toLocaleLowerCase("vi");
+
+        const apps = {
+            "notepad": "notepad.exe",
+            "máy tính": "calc.exe",
+            "calculator": "calc.exe",
+            "paint": "mspaint.exe",
+            "file explorer": "explorer.exe",
+            "task manager": "taskmgr.exe"
+        };
+
+        if (Object.hasOwn(apps, target)) {
+            const { spawn } = require("node:child_process");
+
+            try {
+                await new Promise((resolve, reject) => {
+                    const child = spawn(apps[target], [], {
+                        detached: true,
+                        stdio: "ignore",
+                        shell: false
+                    });
+
+                    child.once("error", reject);
+                    child.once("spawn", () => {
+                        child.unref();
+                        resolve();
+                    });
+                });
+
+                console.log("[COMPUTER USE] Open:", target);
+                return "Đã gửi lệnh mở " + target + ", thưa cậu chủ.";
+            } catch (error) {
+                return "Không mở được ứng dụng: " + error.message;
+            }
+        }
+    }
+
+    const noteInput = stripJarvisPrefix(userInput).trim();
+
+    const openNote = noteInput.replace(/[.!?]+$/u, "").trim();
+
+    if (/^(?:hãy\s+)?mở\s+(?:note|ghi chú)(?:\s+(?:mới nhất|gần nhất))?$/iu.test(openNote)) {
+        const dir = path.join(CONFIG.projectDir, "notes");
+
+        if (!fs.existsSync(dir)) {
+            return "Chưa có ghi chú nào.";
+        }
+
+        const files = fs.readdirSync(dir)
+            .filter(f => f.endsWith(".txt"))
+            .map(f => ({
+                file: path.join(dir, f),
+                time: fs.statSync(path.join(dir, f)).mtimeMs
+            }))
+            .sort((a, b) => b.time - a.time);
+
+        if (!files.length) return "Chưa có ghi chú nào.";
+
+        const { spawn } = require("node:child_process");
+
+        await new Promise((resolve, reject) => {
+            const child = spawn("notepad.exe", [files[0].file], {
+                detached: true,
+                stdio: "ignore",
+                shell: false
+            });
+
+            child.once("error", reject);
+            child.once("spawn", () => {
+                child.unref();
+                resolve();
+            });
+        });
+
+        return "Đã gửi lệnh mở ghi chú mới nhất.";
+    }
+
+
+    const copyMatch = noteInput.match(
+        /^(?:hãy\s+)?(?:copy|sao chép)\s*[:：]?\s+(.+)$/isu
+    );
+
+    if (copyMatch) {
+        const { spawn } = require("node:child_process");
+
+        await new Promise((resolve, reject) => {
+            const child = spawn("powershell.exe", [
+                "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"
+            ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+
+            child.on("error", reject);
+            child.stdin.on("error", reject);
+            child.on("close", code => {
+                code === 0 ? resolve() :
+                    reject(new Error("Clipboard error: " + code));
+            });
+            child.stdin.end(copyMatch[1], "utf8");
+        });
+
+        return "Đã sao chép nội dung vào clipboard.";
+    }
+
+    const noteMatch = noteInput.match(
+        /^(?:hãy\s+)?(?:tạo note|tạo ghi chú|ghi chú)\s*[:：]?\s+(.+)$/isu
+    );
+
+    if (noteMatch) {
+        const dir = path.join(CONFIG.projectDir, "notes");
+        await fs.promises.mkdir(dir, { recursive: true });
+
+        const name = "note_" +
+            new Date().toISOString().replace(/[:.]/g, "-") +
+            "_" + crypto.randomUUID().slice(0, 8) + ".txt";
+
+        const file = path.join(dir, name);
+
+        await fs.promises.writeFile(file, noteMatch[1], {
+            encoding: "utf8",
+            flag: "wx"
+        });
+
+        const { spawn } = require("node:child_process");
+        const child = spawn("notepad.exe", [file], {
+            detached: true,
+            stdio: "ignore"
+        });
+
+        child.on("error", err => console.error(err.message));
+        child.unref();
+
+        return "Đã tạo ghi chú và gửi lệnh mở Notepad.";
+    }
+
+    const direct = commandReply(userInput);
+    if (direct !== null) return direct;
+    if (isMcpToolQuestion(userInput)) return listMcpTools();
+
+    // 1. Yêu cầu ghi nhớ rõ ràng
+    const explicitContent = extractMemoryContent(userInput);
+
+    if (explicitContent) {
+        console.log("\n[Memory Manager] Yêu cầu ghi nhớ rõ ràng.");
+        return handleExplicitWrite(explicitContent);
+    }
+
+    // 2. Câu hỏi về thông tin đã lưu
+    const memoryKind = memoryQuestionKind(userInput);
+
+    if (memoryKind === "strong" && !requiresFileTools(userInput)) {
+        console.log("\n[Memory Router] Chuyển đến Memory Retrieval Engine.");
+        return answerFromMemory(userInput, null, history, voiceMode, onChunk, signal);
+    }
+
+    if (memoryKind === "weak" && !requiresFileTools(userInput)) {
+        const hits = await searchMemory(stripJarvisPrefix(userInput));
+
+        if (hits.length > 0) {
+            console.log("\n[Memory Router] Có dữ liệu liên quan trong bộ nhớ.");
+            return answerFromMemory(userInput, hits, history, voiceMode, onChunk, signal);
+        }
+
+        console.log("\n[Memory Router] Không có dữ liệu liên quan, trả lời như câu hỏi chung.");
+    }
+
+    // 3. Agent SDK: xử lý câu hỏi thường và công cụ MCP.
+    return runSdkAgent(userInput, history, voiceMode, onChunk, signal);
+
+}
+
+// ========================================
+// MAIN
+// ========================================
+
+async function main() {
+    const protocol = process.env.JARVIS_PROTOCOL === "1";
+    const lines = new LineQueue(stdin, { onControl: handleControlLine });
+
+    console.log("================================");
+    console.log("       JARVIS LOCAL AGENT");
+    console.log("================================");
+
+    try {
+        if (process.env.JARVIS_SKIP_MCP === "1") console.log("[MCP] Bỏ qua kết nối MCP (JARVIS_SKIP_MCP=1).");
+        else await connectMCP();
+        await loadVectorCache();
+
+        console.log("JARVIS đã sẵn sàng.");
+        if (protocol) console.log("@@JARVIS_READY@@");
+        console.log("Gõ exit để thoát.\n");
+
+        const history = readHistory();
+        console.log(`[History] Đã tải ${history.length / 2} lượt gần nhất.`);
+
+        while (true) {
+            if (!protocol) process.stdout.write("Cậu chủ: ");
+            const raw = await lines.next();
+            if (raw === null) break;
+            const req = parseRequestLine(raw);
+            if (req === null) continue;
+            if (!req.voice && req.text.toLowerCase() === "exit") break;
+            await handleRequest(req, history);
+        }
+    } catch (error) {
+        console.error("\n[MCP CONNECTION ERROR]", error);
+    } finally {
+        lines.close();
+        try {
+            await mcpClient.close();
+        } catch {}
+    }
+}
+
+// ========================================
+// REQUEST PROTOCOL (giao thức với core/bridge.js)
+// ========================================
+
+const cancelledIds = new Set();
+let currentReq = null; // {id, controller, voice} khi đang xử lý một yêu cầu
+
+function handleControlLine(line) {
+    const m = /^@@CANCEL@@\s*(.*)$/.exec(line);
+    if (!m) return false;
+    let id = null;
+    try {
+        id = JSON.parse(m[1]).id;
+    } catch {}
+    if (currentReq && id === currentReq.id) {
+        currentReq.controller.abort();
+    } else if (id) {
+        // Yêu cầu chưa tới lượt: ghi nhớ để bỏ qua khi đến lượt.
+        if (cancelledIds.size > 200) cancelledIds.clear();
+        cancelledIds.add(id);
+    }
+    return true;
+}
+
+function parseRequestLine(raw) {
+    const line = String(raw).trim();
+    if (line.startsWith("@@REQ@@ ")) {
+        try {
+            const o = JSON.parse(line.slice(8));
+            return { id: o.id ? String(o.id) : null, text: String(o.text || "").trim(), voice: !!o.voice };
+        } catch {
+            return { id: null, text: "", voice: false, error: "Yêu cầu không đúng định dạng JSON" };
+        }
+    }
+    if (!line) return null;
+    if (line.startsWith("@VOICE_SHORT@ ")) {
+        return { id: null, text: line.slice("@VOICE_SHORT@ ".length).trim(), voice: true };
+    }
+    return { id: null, text: line, voice: false };
+}
+
+function emitDone(req, payload) {
+    if (process.env.JARVIS_PROTOCOL === "1") {
+        console.log("@@JARVIS_DONE@@ " + JSON.stringify({ id: req.id, ...payload }));
+    }
+}
+
+function throwIfAborted(signal) {
+    if (signal && signal.aborted) {
+        const error = new Error("Yêu cầu đã bị hủy");
+        error.name = "AbortError";
+        throw error;
+    }
+}
+
+async function handleRequest(req, history) {
+    if (req.error) {
+        emitDone(req, { status: "error", error: req.error });
+        return;
+    }
+    if (!req.text) {
+        emitDone(req, { status: "error", error: "Câu hỏi rỗng" });
+        return;
+    }
+    if (req.id && cancelledIds.delete(req.id)) {
+        emitDone(req, { status: "cancelled" });
+        return;
+    }
+    const controller = new AbortController();
+    currentReq = { id: req.id, controller, voice: req.voice };
+    try {
+        await processInput(req, controller.signal, history);
+        emitDone(req, { status: "ok" });
+    } catch (error) {
+        if (controller.signal.aborted || error.name === "AbortError") {
+            console.log("[JARVIS] Yêu cầu đã được hủy.");
+            emitDone(req, { status: "cancelled" });
+        } else {
+            // Lỗi thật: ghi rõ trong log và báo về phía client, không thay bằng câu trả lời giả.
+            console.error("\n[JARVIS ERROR]", error.message, "\n");
+            emitDone(req, { status: "error", error: error.message });
+            if (process.env.JARVIS_PROTOCOL !== "1") console.log("\nLỗi xử lý:", error.message, "\n");
+        }
+    } finally {
+        currentReq = null;
+    }
+}
+
+async function processInput(req, signal, history) {
+    const input = req.text;
+    const voiceMode = req.voice;
+    const protocol = process.env.JARVIS_PROTOCOL === "1";
+
+    if (input.toLowerCase() === "/history clear") {
+        history.length = 0;
+        saveHistory(history);
+        jarvisReply("Đã xóa lịch sử hội thoại ngắn hạn. Không thay đổi memory/.");
+        return;
+    }
+    if (input === "/memory audit" || input === "/memory backup") {
+        jarvisReply(await memoryMaintenance(input.endsWith("audit") ? "audit" : "backup"));
+        return;
+    }
+
+    const decision = resolvePendingDecision(pendingItems, input);
+    if (decision.action === "approve") {
+        const reply = await commit(decision.items);
+        pendingItems = [];
+        jarvisReply(reply);
+        return;
+    }
+    if (decision.action === "reject") {
+        pendingItems = [];
+        jarvisReply("Đã bỏ qua, tôi không lưu gì thêm.");
+        return;
+    }
+    if (decision.action === "invalid_selection") {
+        jarvisReply("Không có mục nào khớp với số đã chọn. Đề xuất vẫn được giữ.");
+        return;
+    }
+    if (decision.action === "keep") {
+        // v5: mọi câu mới đều hủy phê duyệt cũ, tránh "lưu" nhầm đề xuất.
+        pendingItems = [];
+    }
+
+    // Memory Intent Router: quyết định mới được xử lý trước Agent Loop.
+    if (CONFIG.autoExtract && isPotentialMemoryDecision(input)) {
+        console.log("\n[Semantic Memory Router] Đang phân tích quyết định...");
+        let routed;
+        try {
+            routed = await proposeSemanticPriority(input);
+        } catch (error) {
+            console.log("[Semantic Memory Router] Không phân tích được: " + error.message);
+            routed = { handled: true, reply: "Tôi chưa xác minh được quyết định này. Cậu chủ vui lòng diễn đạt rõ ưu tiên mới; chưa có gì được lưu." };
+        }
+        if (routed.handled) {
+            jarvisReply(routed.reply);
+            return;
+        }
+    }
+
+    // Voice qua giao thức: mọi token từ LM Studio được đẩy ra ngay (CHUNK) để client TTS bắt đầu sớm.
+    const onChunk = voiceMode && protocol
+        ? (token) => {
+            if (!signal.aborted) console.log("@@JARVIS_CHUNK@@ " + JSON.stringify({ id: req.id, text: token }));
+        }
+        : null;
+
+    const rawAnswer = await runAgent(input, history, voiceMode, onChunk, signal);
+    throwIfAborted(signal);
+    const answer = voiceMode ? compactVoiceAnswer(rawAnswer) : rawAnswer;
+    if (!answer || !String(answer).trim()) {
+        throw new ModelOutputError("Model không trả về nội dung cho yêu cầu này.");
+    }
+    jarvisReply(answer);
+
+    history.push({ role: "user", content: input }, { role: "assistant", content: answer });
+    while (history.length > CONFIG.historyTurns * 2) history.splice(0, 2);
+    saveHistory(history);
+
+    if (CONFIG.autoExtract && !voiceMode && !input.startsWith("/") && !requiresFileTools(input) && !isMcpToolQuestion(input) && shouldExtract(input)) {
+        const proposal = await proposeFromConversation(input);
+        if (proposal) jarvisReply(proposal);
+    }
+}
+
+module.exports = {
+    normalizeText,
+    tokenize,
+    keywordScore,
+    cosine,
+    parseEntries,
+    parseJsonObject,
+    parseApproval,
+    isMemoryQuestion,
+    memoryQuestionKind,
+    isBroadMemoryQuery,
+    isMemoryListQuestion,
+    listTopic,
+    isSameAgentRuntimeFact,
+    shouldExtract,
+    extractMemoryContent,
+    classifyMemory,
+    findSensitive,
+    touchesMemoryDir,
+    normalizeCategory,
+    validateCandidates,
+    readModelJson,
+    resolvePendingDecision,
+    rankEntries,
+    buildRetrievalQuery,
+    memoryTopic,
+    isMemorySourceQuestion,
+    validateRetrievalEvidence,
+    insufficientMemoryAnswer,
+    isProjectPriority,
+    detectPriorityConflict,
+    decideMemoryIntegrity,
+    isMemoryDecisionStatement,
+    isPotentialMemoryDecision,
+    validateSemanticIntent,
+    resolvePriorityFallback,
+    validateRelation,
+    memoryFactSlot,
+    independentMemorySlots,
+    memoryMaintenance,
+    triage,
+    chat,
+    chatStream,
+    compactVoiceAnswer,
+    createThinkFilter,
+    ModelOutputError,
+    answerFromMemory
+};
+
+if (require.main === module) {
+    main();
+}

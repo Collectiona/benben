@@ -1,0 +1,11 @@
+JARVIS Ben - Stream Recovery
+
+Sửa lỗi Voice chỉ nhận "Không có phản hồi" khi stream rỗng. Nếu LM Studio stream không có nội dung, thử lại kiểu thường. Nếu core không gửi phản hồi, báo lỗi thật thay vì cho TTS đọc thông báo giả.
+
+1. Tắt JARVIS Chat và JARVIS Voice (giữ LM Studio).
+2. Sao lưu jarvis_v7.js và core/bridge.js.
+3. Giải nén vào C:\Users\Minh\Documents\JARVIS_OFFICIAL, chọn ghi đè.
+4. Chạy START_JARVIS.bat rồi START_JARVIS_VOICE.bat.
+5. Nói "Ben, chúng ta đang phát triển dự án gì?".
+
+Không sửa file giọng đọc hoặc bộ nhớ.
