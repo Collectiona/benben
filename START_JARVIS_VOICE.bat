@@ -12,6 +12,13 @@ if not exist ".venv\jarvis_voice_installed.txt" (
     ".venv\Scripts\python.exe" -m pip install -r voice\requirements.txt || (pause & exit /b 1)
     echo installed>".venv\jarvis_voice_installed.txt"
 )
+if not defined JARVIS_ADAPTIVE_SPEECH set "JARVIS_ADAPTIVE_SPEECH=1"
+".venv\Scripts\python.exe" -c "from vieneu import Vieneu" >nul 2>nul
+if errorlevel 1 (
+    echo [JARVIS] Installing missing VieNeu TTS dependency...
+    ".venv\Scripts\python.exe" -m pip install vieneu || (pause & exit /b 1)
+    ".venv\Scripts\python.exe" -c "from vieneu import Vieneu" || (pause & exit /b 1)
+)
 powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:3876/api/status | Out-Null; exit 0 } catch { exit 1 }"
 if errorlevel 1 (
     echo [JARVIS] Dang mo giao dien va bo nao...
