@@ -123,7 +123,13 @@ class TTSCore:
                 self._audio.put(Piece(job, None, True, 'skipped'))
                 continue
             try:
-                parts = split_long(job.text, self.part_chars)
+                # Start each response with a shorter natural phrase, then synthesize remaining text normally.
+                first_limit = min(self.part_chars, 85)
+                if job.seq == 1 and len(job.text) > first_limit:
+                    first = split_long(job.text, first_limit)[0]
+                    parts = [first] + split_long(job.text[len(first):].strip(), self.part_chars)
+                else:
+                    parts = split_long(job.text, self.part_chars)
                 for idx, part in enumerate(parts):
                     if self._is_cancelled(job.gid):
                         self._audio.put(Piece(job, None, True, 'skipped'))
