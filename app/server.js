@@ -7,6 +7,12 @@ const port = Number(process.env.JARVIS_PORT || 3876);
 const host = "127.0.0.1"; // Không bao giờ bind 0.0.0.0 mặc định
 const bridge = new Bridge();
 bridge.start();
+const voiceTurns=[];
+let voiceSeq=0;
+function publishVoice(message,answer){
+  voiceTurns.push({id:++voiceSeq,message,answer});
+  if(voiceTurns.length>20)voiceTurns.shift();
+}
 
 function json(res, status, obj) {
   res.writeHead(status, {
@@ -73,6 +79,7 @@ function handleVoiceStream(req, res) {
     job.promise
       .then((answer) => {
         finished = true;
+        publishVoice(parsed.message,answer);
         send({ type: "done", answer });
         res.end();
       })
@@ -86,6 +93,7 @@ function handleVoiceStream(req, res) {
 
 function handler(req, res) {
   const url = new URL(req.url, "http://localhost");
+  if(req.method==="GET" && url.pathname==="/api/voice-turns") return json(res,200,{turns:voiceTurns});
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, {
       ready: bridge.ready,

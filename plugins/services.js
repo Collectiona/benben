@@ -1,6 +1,7 @@
 'use strict';
 module.exports = ({ctx, add, definition}) => {
 const string = {type:'string'};
+    if(ctx.clarifySpeech) add(definition('clarify_speech','Hỏi lại một cụm từ nhận diện giọng nói không rõ nghĩa. heard phải nguyên văn từ yêu cầu; choices là 2 hoặc 3 cách hiểu gần đúng. Không thực thi yêu cầu khi chưa xác nhận.',{heard:string,choices:{type:'array',items:string,minItems:2,maxItems:3}}),ctx.clarifySpeech);
     if (ctx.getTime) add(definition('get_time','Lấy ngày, giờ và múi giờ hiện tại của máy tính.'),ctx.getTime,{readOnly:true});
     const discovered = new Map((ctx.mcpCapabilities || []).map(t=>[t.name,t.execute]));
     const readFile = discovered.get("read_text_file") || ctx.readFile;

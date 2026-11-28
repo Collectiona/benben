@@ -33,6 +33,8 @@ const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio
 // ========================================
 
 const CONFIG = require("./config/runtime").createConfig(__dirname);
+const speechFeedback = require("./core/speech_feedback").createSpeechFeedback();
+const adaptiveSpeech = process.env.JARVIS_ADAPTIVE_SPEECH === "1";
 
 // Nomic embed v1.5 yêu cầu tiền tố khác nhau cho tài liệu và truy vấn.
 const WRITE_TOOLS = new Set([
@@ -447,7 +449,7 @@ async function handleTaskCommand(command,voice,signal){
         read:file=>readBoundedText(safeProjectPath(file)),
         create:(name,text)=>createVerified(CONFIG.projectDir,name,text)});
 }
-async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined) {
+async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined, allowClarification = true) {
     userInput = require("./core/tool_agent").currentCommand(userInput);
     throwIfAborted(signal);
     if (isTaskCommand(userInput)) return handleTaskCommand(userInput,voiceMode,signal);
@@ -493,6 +495,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens,
         getTime: () => executeLocalTool("get_time")
     };
+    if(adaptiveSpeech && voiceMode && allowClarification) ctx.clarifySpeech=args=>speechFeedback.offer(userInput,args);
     // Retain existing filesystem permission gate and no-overwrite rules.
     const handlers = {};
     if (wantsFiles) handlers.read_text_file = async ({path: file}) =>
@@ -654,8 +657,11 @@ async function handleRequest(req, history) {
 }
 
 async function processInput(req, signal, history) {
-    const input = req.text;
+    let input = req.text;
     const voiceMode = req.voice;
+    const feedback=adaptiveSpeech?speechFeedback.take(input,voiceMode):null;
+    if(feedback?.reply){jarvisReply(feedback.reply);return;}
+    if(feedback?.command) input=feedback.command;
     const protocol = process.env.JARVIS_PROTOCOL === "1";
     const taskCommand=require('./core/tool_agent').currentCommand(input);
     if(isTaskCommand(taskCommand)){
@@ -719,11 +725,15 @@ async function processInput(req, signal, history) {
         }
         : null;
 
-    const rawAnswer = await runAgent(input, history, voiceMode, onChunk, signal);
+    const rawAnswer = await runAgent(input, history, voiceMode, onChunk, signal,!feedback?.record);
     throwIfAborted(signal);
     const answer = voiceMode ? compactVoiceAnswer(rawAnswer) : rawAnswer;
     if (!answer || !String(answer).trim()) {
         throw new ModelOutputError("Model không trả về nội dung cho yêu cầu này.");
+    }
+    if(feedback?.record){
+        try{await memory.speechMemory.confirm(feedback.record);}
+        catch(error){console.error('[SPEECH MEMORY] Save failed:',error.message);}
     }
     jarvisReply(answer);
 

@@ -84,7 +84,8 @@ async function runToolAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
-    const messages=[{role:'system',content:SELECTION_PROMPT},
+    const prompt=SELECTION_PROMPT+(ctx.clarifySpeech?' Nếu văn bản giọng nói chứa từ có khả năng nhận diện sai và chưa rõ nghĩa, dùng clarify_speech để hỏi người dùng chọn. Không dùng cho từ mới nhưng có nghĩa rõ. Không bịa ứng viên nếu không biết.':'');
+    const messages=[{role:'system',content:prompt},
         ...recentHistory(history).map(m=>m.role==='assistant'&&unsupportedClaim(m.content)?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
     let reply;
     try { reply=await ctx.chat(messages,{tools:registry.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal}); }
@@ -96,7 +97,7 @@ async function runToolAgent(input, history, ctx) {
         console.log('[TOOL SELECT]', 'retry_without_history');
         try {
             reply = await ctx.chat([
-                {role:'system',content:SELECTION_PROMPT+'\nXét riêng yêu cầu hiện tại. Nếu yêu cầu rõ ràng và có công cụ phù hợp, hãy gọi công cụ với đúng tham số. Nếu không chắc, không gọi.'},
+                {role:'system',content:prompt+'\nXét riêng yêu cầu hiện tại. Nếu yêu cầu rõ ràng và có công cụ phù hợp, hãy gọi công cụ với đúng tham số. Nếu không chắc, không gọi.'},
                 {role:'user',content:command}
             ],{tools:registry.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal});
         } catch(error) {
@@ -115,6 +116,7 @@ async function runToolAgent(input, history, ctx) {
         const call=calls[0];
         const entry=registry.resolve(call);
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
+        if (entry.name==='clarify_speech' && ctx.clarifySpeech) return entry.execute(entry.args);
         if (prohibitedIntent(command) && entry.name!=='get_time') return 'Tôi chưa thực hiện thao tác nào.';
         ctx.checkAbort(ctx.signal);
         console.log('[TOOL EXECUTE]',entry.name);
