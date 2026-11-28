@@ -1,6 +1,8 @@
 "use strict";
 const {boundedEvidence}=require("./context_budget");
+const {createSpeechMemory,FILE: SPEECH_MEMORY_FILE}=require("./speech_memory");
 function createMemoryService({CONFIG, fs, path, chat, chatStream, embedTexts, ModelOutputError, readMemoryFile, callMcp, hasMcpTool = () => false, stripJarvisPrefix, normalizeText, keywordScore, cosine, textHash, cleanAnswer, parseJsonObject, compactVoiceAnswer, isMcpToolQuestion}) {
+const speechMemory = createSpeechMemory(CONFIG.projectDir);
 const EMBED_DOC_PREFIX = process.env.JARVIS_EMBED_DOC_PREFIX ?? "search_document: ";
 const EMBED_QUERY_PREFIX = process.env.JARVIS_EMBED_QUERY_PREFIX ?? "search_query: ";
 const EMBED_CACHE_ID = JSON.stringify([CONFIG.embeddingsUrl, CONFIG.embeddingModel, EMBED_DOC_PREFIX, EMBED_QUERY_PREFIX]);
@@ -1326,7 +1328,7 @@ async function memoryMaintenance(mode) {
         const name = `memory_${new Date().toISOString().replace(/[:.]/g, "-")}`;
         const dir = path.join(backupDir, name);
         await fs.promises.mkdir(dir);
-        for (const file of [...MEMORY_FILES, "memory_index.md", "MEMORY_RULES.md", "change_history.jsonl"]) {
+        for (const file of [...MEMORY_FILES, "memory_index.md", "MEMORY_RULES.md", "change_history.jsonl", SPEECH_MEMORY_FILE]) {
             const src = path.join(CONFIG.projectDir, "memory", file);
             try { await fs.promises.copyFile(src, path.join(dir, file)); }
             catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -1338,6 +1340,7 @@ async function memoryMaintenance(mode) {
 
 
 return {
+speechMemory,
 parseEntries,
 parseApproval,
 isMemoryQuestion,
