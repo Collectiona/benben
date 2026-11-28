@@ -3,22 +3,10 @@ chcp 65001 >nul
 cd /d "%~dp0"
 where python >nul 2>nul || (echo [ERROR] Can cai Python 3.11 hoac 3.12. & pause & exit /b 1)
 where node >nul 2>nul || (echo [ERROR] Can cai Node.js. & pause & exit /b 1)
-if not exist ".venv\Scripts\python.exe" (
-    echo [JARVIS] Tao moi truong Python...
-    python -m venv .venv || (pause & exit /b 1)
-)
-if not exist ".venv\jarvis_voice_installed.txt" (
-    echo [JARVIS] Cai thu vien giong noi mot lan...
-    ".venv\Scripts\python.exe" -m pip install -r voice\requirements.txt || (pause & exit /b 1)
-    echo installed>".venv\jarvis_voice_installed.txt"
-)
+if not exist ".venv\Scripts\python.exe" (echo [ERROR] Run SETUP_JARVIS_VOICE.bat first. & pause & exit /b 1)
 if not defined JARVIS_ADAPTIVE_SPEECH set "JARVIS_ADAPTIVE_SPEECH=1"
-".venv\Scripts\python.exe" -c "from vieneu import Vieneu" >nul 2>nul
-if errorlevel 1 (
-    echo [JARVIS] Installing missing VieNeu TTS dependency...
-    ".venv\Scripts\python.exe" -m pip install vieneu || (pause & exit /b 1)
-    ".venv\Scripts\python.exe" -c "from vieneu import Vieneu" || (pause & exit /b 1)
-)
+if not defined JARVIS_VOICE_OFFLINE set "JARVIS_VOICE_OFFLINE=1"
+if exist "models\hf\hub" set "HF_HOME=%CD%\models\hf"
 powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:3876/api/status | Out-Null; exit 0 } catch { exit 1 }"
 if errorlevel 1 (
     echo [JARVIS] Dang mo giao dien va bo nao...
