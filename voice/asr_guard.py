@@ -4,7 +4,7 @@ import unicodedata
 
 # Reject only standalone, observed boilerplate, not discussions about a channel.
 _BOILERPLATE = re.compile(
-    r'(?:hãy\s+)?subscribe\s+cho\s+kênh\s+(?:la\s*la\s*school|ghiền\s+mì\s+gõ)\s+để\s+không\s+bỏ\s+lỡ\s+những\s+video\s+hấp\s+dẫn', re.I)
+    r'(?:(?:các\s+bạn\s+)?hãy\s+)?(?:subscribe|đăng\s+k[íý])\s+cho\s+kênh\s+(?:la\s*la\s*school|ghiền\s+mì\s+gõ)\s+để\s+không\s+bỏ\s+lỡ\s+những\s+video\s+hấp\s+dẫn', re.I)
 
 
 def validate_segments(segments):
