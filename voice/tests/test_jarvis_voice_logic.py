@@ -53,6 +53,10 @@ class VoiceLogicTests(unittest.TestCase):
     def test_no_wake_word_keeps_text(self):
         self.assertEqual(jv.wake_strip('hôm nay trời đẹp'), (False, 'hôm nay trời đẹp'))
 
+    def test_name_inside_sentence_is_not_wake_word(self):
+        text = 'Tôi đang hỏi Ben một câu'
+        self.assertEqual(jv.wake_strip(text), (False, text))
+
     def test_stop_words_match_only_at_start(self):
         self.assertTrue(jv.STOP_RE.match('dừng lại đi'))
         self.assertTrue(jv.STOP_RE.match('thôi'))
