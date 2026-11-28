@@ -10,6 +10,8 @@ return {
     maxTokens: 512,
     extractMaxTokens: 400,
     historyTurns: 6,
+    archiveHistory: env.JARVIS_ARCHIVE_HISTORY === '1',
+    historyTokenBudget: 1800,
     embeddingBatchSize: 16,
     retrieveTopK: 5,
     retrieveSemanticMin: 0.55,   // cosine tối thiểu để coi là liên quan (cần tinh chỉnh khi test)
