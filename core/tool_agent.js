@@ -155,20 +155,6 @@ async function runToolAgent(input, history, ctx) {
         console.log('[TOOL RESULT] no_call_guard', !answer?'empty_content':unsupportedClaim(answer)?'unsupported_claim':'action_without_call');
         return NO_ACTION;
     }
-    // Recovery only when the model itself signals uncertainty; never scan ordinary speech for arbitrary corrections.
-    if(ctx.clarifySpeech && /(?:không rõ nghĩa|không hiểu|không chắc|chưa rõ|không xác định|cách hiểu|ý cậu chủ|ý bạn|nói rõ|giải thích thêm)/iu.test(answer)){
-        const only=registry.tools.filter(t=>t.function.name==='clarify_speech');
-        try{
-            const recovery=await ctx.chat([{role:'system',content:'Xác định đúng cụm từ có khả năng bị STT nghe sai trong câu gốc. Gọi clarify_speech với heard nguyên văn và choices gồm các cách viết gần âm. Nếu không có cụm đáng nghi, trả lời ngắn không gọi công cụ. Không thực hiện thao tác.'},{role:'user',content:command},{role:'assistant',content:answer},{role:'user',content:'Xác định cụm nghe sai nếu có.'}],{tools:only,maxTokens:192,signal:ctx.signal});
-            ctx.checkAbort(ctx.signal);
-            const recovered=recovery?.tool_calls;
-            if(Array.isArray(recovered)&&recovered.length===1){
-                const entry=registry.resolve(recovered[0]);
-                if(entry?.name==='clarify_speech')return await clarify(entry.args);
-            }
-        }catch(error){ctx.checkAbort(ctx.signal);console.error('[SPEECH CLARIFY] recovery failed:',error.message);}
-        return answer;
-    }
     // Same model response, no second ungrounded fallback Agent.
     return answer;
 }
