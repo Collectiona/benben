@@ -21,6 +21,7 @@ from faster_whisper import WhisperModel
 
 from voice_pipeline import TTSClient, VoicePipeline
 from asr_guard import validate_segments
+from speech_vocabulary import SpeechVocabulary
 
 
 def startup(stage, started=_STARTUP):
@@ -31,7 +32,8 @@ startup("imports")
 if _OFFLINE:
     print("[STARTUP] offline voice cache enabled", flush=True)
 
-HOTWORDS = 'Ben, JARVIS, Notepad, Calculator, Paint, File Explorer, Task Manager, Visual Studio, Python, Node.js, LM Studio, clipboard.'
+HOTWORDS = os.getenv('JARVIS_STT_HOTWORDS', 'Ben, JARVIS')
+ADAPTIVE_SPEECH = os.getenv('JARVIS_ADAPTIVE_SPEECH', '0') == '1'
 
 RATE = 16000
 FRAME_MS = 30
@@ -66,6 +68,7 @@ def wake_strip(text):
 class Voice:
     def __init__(self):
         self.frames = queue.Queue(maxsize=350)
+        self.speech_vocabulary = SpeechVocabulary()
         self.tts = create_tts(TTSClient, log=self.tts_log)
         self.pipeline = VoicePipeline(self.tts, log=say)
         self.mic_threshold = NOISE_FLOOR
@@ -169,7 +172,7 @@ class Voice:
                             "min_speech_duration_ms": 150,
                             "min_silence_duration_ms": 200,
                             "speech_pad_ms": 150,
-                        }, condition_on_previous_text=False, hotwords=HOTWORDS,
+                        }, condition_on_previous_text=False, hotwords=self.speech_vocabulary.hotwords(HOTWORDS) if ADAPTIVE_SPEECH else HOTWORDS,
                     )
                     utterance, reject_reason = validate_segments(segments)
                     say(f'[LATENCY] Nhận diện: {time.monotonic() - stt_started:.2f}s')
@@ -197,6 +200,11 @@ class Voice:
                     say('JARVIS: Da dung.')
                     continue
 
+                if ADAPTIVE_SPEECH:
+                    corrected = self.speech_vocabulary.correct(message)
+                    if corrected != message:
+                        say('[ASR CORRECTION] Đã áp dụng từ vựng xác nhận.')
+                    message = corrected
                 self.last_wake = now
                 busy = self.pipeline.busy()
                 if busy:
