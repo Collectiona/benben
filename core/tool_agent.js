@@ -1,6 +1,7 @@
 'use strict';
 const {createRegistry}=require('./tool_registry');
 const {recentHistory}=require('./context_budget');
+const {candidates}=require('./speech_candidates');
 
 // These patterns are a safety net only, never a means to select a tool.
 // Do not confuse a request to explain a tool with an instruction to execute it.
@@ -84,7 +85,7 @@ async function runToolAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
-    const prompt=SELECTION_PROMPT+(ctx.clarifySpeech?' Nếu văn bản giọng nói chứa từ có khả năng nhận diện sai và chưa rõ nghĩa, dùng clarify_speech để hỏi người dùng chọn. Không dùng cho từ mới nhưng có nghĩa rõ. Không bịa ứng viên nếu không biết.':'');
+    const prompt=SELECTION_PROMPT+(ctx.clarifySpeech?' Nếu văn bản giọng nói chứa từ có khả năng nhận diện sai và chưa rõ nghĩa, dùng clarify_speech để hỏi người dùng chọn. Không dùng cho từ mới nhưng có nghĩa rõ. choices phải là các từ hoặc tên riêng có âm hoặc chữ gần giống heard, không phải loại đối tượng như người, vật hay hành động. Nếu không rõ, bắt buộc gọi clarify_speech thay vì tự viết danh sách. Trả lời Voice tự nhiên, ngắn, xưng tôi và gọi cậu chủ.':'');
     const messages=[{role:'system',content:prompt},
         ...recentHistory(history).map(m=>m.role==='assistant'&&unsupportedClaim(m.content)?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
     let reply;
@@ -116,7 +117,12 @@ async function runToolAgent(input, history, ctx) {
         const call=calls[0];
         const entry=registry.resolve(call);
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
-        if (entry.name==='clarify_speech' && ctx.clarifySpeech) return entry.execute(entry.args);
+        if (entry.name==='clarify_speech' && ctx.clarifySpeech) {
+            const ranked=candidates(entry.args.heard,entry.args.choices);
+            const options=ranked.filter(x=>x.text.toLowerCase()!==entry.args.heard.toLowerCase()).slice(0,2).map(x=>x.text);
+            if(options.length===1)options.push(entry.args.heard);
+            return entry.execute({heard:entry.args.heard,choices:options});
+        }
         if (prohibitedIntent(command) && entry.name!=='get_time') return 'Tôi chưa thực hiện thao tác nào.';
         ctx.checkAbort(ctx.signal);
         console.log('[TOOL EXECUTE]',entry.name);

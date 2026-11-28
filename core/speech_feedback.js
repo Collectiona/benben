@@ -15,7 +15,7 @@ function createSpeechFeedback({clock=Date.now,ttl=60000}={}) {
         const options=[...new Set(choices.filter(x=>typeof x==='string').map(clean).filter(x=>x&&x.length<=120&&!/[\r\n\u0000-\u001f]/u.test(x)&&/[\p{L}\p{N}]/u.test(x)))].slice(0,3);
         if(options.length<2) return 'Tôi chưa có đủ lựa chọn đáng tin cậy. Cậu chủ nói lại từ đó nhé.';
         pending={heard:source.slice(at,at+heard.length),before,after,options,expires:clock()+ttl};
-        return 'Ý cậu chủ là từ nào?\n'+options.map((x,i)=>(i+1)+'. '+x).join('\n')+'\nCậu chủ chọn số hoặc nói không có đáp án đúng.';
+        return 'Ý cậu chủ là '+options.slice(0,-1).join(', ')+' hay '+options.at(-1)+' ạ?';
     }
     function take(input,voice){
         if(!pending)return null;

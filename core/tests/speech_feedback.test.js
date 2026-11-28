@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {createSpeechFeedback}=require('../speech_feedback');
 const offer=f=>f.offer('Giải thích ben mách là gì?',{heard:'ben mách',choices:['Benchmark','Ben Match']});
 test('numbered confirmation restores original command exactly',()=>{
- const f=createSpeechFeedback();assert.match(offer(f),/1\. Benchmark/);
+ const f=createSpeechFeedback();assert.match(offer(f),/Benchmark hay Ben Match/);
  assert.deepEqual(f.take('cái đầu tiên ấy',true),{command:'Giải thích Benchmark là gì?',record:{heard:'ben mách',correct:'Benchmark',confirmed:true}});
  assert.equal(f.take('1',true),null);
 });

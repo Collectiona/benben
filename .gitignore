@@ -16,3 +16,6 @@ task_outputs/
 *.pem
 *.key
 .embeddings.json
+
+resources/cmudict.dict
+resources/CMUDICT_LICENSE
