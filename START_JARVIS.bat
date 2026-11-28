@@ -8,7 +8,7 @@ where node >nul 2>nul || (echo Node.js not found. & pause & exit /b 1)
 where lms >nul 2>nul || (echo LM Studio CLI not found. & pause & exit /b 1)
 
 if not exist node_modules (
-    call npm.cmd ci || (pause & exit /b 1)
+    echo [ERROR] Run SETUP_JARVIS_VOICE.bat first. & pause & exit /b 1
 )
 
 echo [JARVIS] Checking LM Studio server...
