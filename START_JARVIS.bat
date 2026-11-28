@@ -2,6 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 setlocal
+if not defined JARVIS_ADAPTIVE_SPEECH set "JARVIS_ADAPTIVE_SPEECH=1"
 
 where node >nul 2>nul || (echo Node.js not found. & pause & exit /b 1)
 where lms >nul 2>nul || (echo LM Studio CLI not found. & pause & exit /b 1)
