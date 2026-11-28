@@ -86,7 +86,7 @@ async function runToolAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
-    const prompt=SELECTION_PROMPT+(ctx.voice?' Voice: xưng tôi, gọi cậu chủ. Mặc định trả lời một hoặc hai câu ngắn. Nếu người dùng đính chính hoặc bổ sung, hiểu theo lượt trước và không lặp lại định nghĩa cũ.':'')+(ctx.clarifySpeech?' NGOẠI LỆ ưu tiên: clarify_speech là công cụ giao tiếp, không phải thao tác máy tính; được gọi cả với câu hỏi giải thích. Khi lời nói có cụm từ tách bất thường, gần âm thuật ngữ khác hoặc tên riêng không phù hợp ngữ cảnh, ưu tiên hỏi xác nhận thay vì tự giải nghĩa một phần của cụm. Khi chưa hiểu một cụm có thể nghe sai, gọi clarify_speech với heard nguyên văn và choices là các cách viết gần âm, không phân loại người/vật/hành động. Không tự sinh danh sách hỏi lại.':'');
+    const prompt=SELECTION_PROMPT+(ctx.voice?' Voice: nói như đang đối thoại trực tiếp, xưng tôi, gọi cậu chủ khi tự nhiên, không đổi sang bạn hoặc mình. Tự chọn cách diễn đạt, độ dài và sắc thái theo ngữ cảnh; tránh văn bài viết, danh sách và lời mời hỗ trợ máy móc. Bỏ qua từ đệm, lặp từ và lỗi nhỏ nếu ý định vẫn rõ. Trả lời thẳng thay vì hỏi lại khi có thể hiểu hợp lý. Nếu lượt trước có câu hỏi hoặc các lựa chọn, dùng nội dung và thứ tự thật của lượt đó để hiểu câu trả lời ngắn, kể cả lỗi nhận dạng nhỏ; chỉ hỏi xác nhận nếu còn mơ hồ. Không suy diễn lựa chọn mơ hồ thành quyền thực hiện thao tác.':'')+(ctx.clarifySpeech?' NGOẠI LỆ ưu tiên: clarify_speech là công cụ giao tiếp, không phải thao tác máy tính; được gọi cả với câu hỏi giải thích. Khi lời nói có cụm từ tách bất thường, gần âm thuật ngữ khác hoặc tên riêng không phù hợp ngữ cảnh, ưu tiên hỏi xác nhận thay vì tự giải nghĩa một phần của cụm. Khi chưa hiểu một cụm có thể nghe sai, gọi clarify_speech với heard nguyên văn và choices là các cách viết gần âm, không phân loại người/vật/hành động. Không tự sinh danh sách hỏi lại.':'');
     const messages=[{role:'system',content:prompt},
         ...recentHistory(history).map(m=>m.role==='assistant'&&unsupportedClaim(m.content)?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
     async function clarify(args){
@@ -98,7 +98,7 @@ async function runToolAgent(input, history, ctx) {
         return ctx.clarifySpeech({heard:args.heard,choices:options});
     }
     let reply;
-    try { reply=await ctx.chat(messages,{tools:registry.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal}); }
+    try { reply=await ctx.chat(messages,{tools:registry.tools,temperature:ctx.voice?0.65:0.2,maxTokens:ctx.maxTokens||512,signal:ctx.signal}); }
     catch(error) { ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool API:',error.message); return 'Không thể kết nối công cụ với model. Chưa thực hiện thao tác nào.'; }
     ctx.checkAbort(ctx.signal);
     // One context-isolated retry, only before any execution. Never force a tool.
@@ -167,7 +167,7 @@ async function runToolAgent(input, history, ctx) {
                 if(entry?.name==='clarify_speech')return await clarify(entry.args);
             }
         }catch(error){ctx.checkAbort(ctx.signal);console.error('[SPEECH CLARIFY] recovery failed:',error.message);}
-        return 'Cậu chủ nói rõ hơn một chút được không ạ?';
+        return answer;
     }
     // Same model response, no second ungrounded fallback Agent.
     return answer;
