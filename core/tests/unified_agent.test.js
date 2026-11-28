@@ -11,9 +11,8 @@ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-unified-'));
 process.env.JARVIS_PROJECT_DIR=root;
 process.env.JARVIS_LM_CHAT_URL='http://127.0.0.1:1234/v1/chat/completions';
 process.env.JARVIS_LLM_MODEL='qwen3-4b';
-// Stub only the external MCP constructor (not used in these desktop tests),
-// the model HTTP response and Windows subprocesses. Actual runAgent/chat and
-// desktop filesystem code are used; no real model or desktop is claimed.
+// Stub the external MCP constructor, model HTTP response and subprocesses.
+// Real runAgent/chat and registry code are exercised, not a real model.
 const originalLoad=Module._load;
 const shim=mock.method(Module,'_load',function(name,...args){
   if(name==='@modelcontextprotocol/sdk/client/index.js') return {Client:class{}};
@@ -43,31 +42,29 @@ const tool=(name,args)=>({role:'assistant',content:'',tool_calls:[call(name,args
 const say=content=>({role:'assistant',content,tool_calls:[]});
 function reset(r){response=r;requests=[];launches.length=0;}
 function files(){const dir=path.join(root,'notes');return fs.existsSync(dir)?fs.readdirSync(dir).map(f=>fs.readFileSync(path.join(dir,f),'utf8')):[];}
-test('actual runAgent and chat(): flexible app request shares same tool payload for chat and voice',async()=>{
-  reset(tool('open_app',{app:'notepad'}));
-  assert.equal(await runAgent('Ben, bật Notepad giúp tôi',[],false),'Đã gửi lệnh mở notepad.');
-  assert.equal(await runAgent('Ben, bật Notepad giúp tôi',[],true,()=>assert.fail('Unverified output streamed')),'Đã gửi lệnh mở notepad.');
-  assert.equal(launches.filter(x=>x.exe==='notepad.exe').length,2);
-  assert.equal(requests.length,2); assert.deepEqual(requests[0].body,requests[1].body);
+test('actual runAgent and chat share the clock tool across chat and voice',async()=>{
+  reset(tool('get_time',{}));
+  assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],false),/Thời gian hiện tại:/);
+  assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);
+  assert.equal(launches.length,0);
+  assert.equal(requests.length,2);assert.deepEqual(requests[0].body,requests[1].body);
   assert.equal(requests[0].body.chat_template_kwargs.enable_thinking,false);
   assert.equal(requests[0].body.tool_choice,'auto');
   assert.ok(requests[0].body.tools.some(t=>t.function.name==='get_time'));
 });
-test('actual note file written by semantic call, no Notepad launch',async()=>{
-  reset(tool('create_note',{text:'Hôm nay đi học'}));
-  assert.equal(await runAgent('Lưu cho tôi một ghi chú: hôm nay đi học',[],true),'Đã lưu ghi chú.');
-  assert.ok(files().includes('hôm nay đi học')); assert.equal(launches.length,0);assert.equal(requests.length,1);
-});
-test('opening a saved note does not go through memory retrieval',async()=>{
-  reset(tool('open_note',{}));
-  assert.equal(await runAgent('Cho tôi xem ghi chú đã lưu',[],true),'Đã gửi lệnh mở ghi chú mới nhất.');
-  assert.equal(launches[0].exe,'notepad.exe');
-  assert.ok(fs.readFileSync(launches[0].args[0],'utf8').includes('hôm nay đi học'));
-});
-test('clipboard call forwards exact user text',async()=>{
-  reset(tool('copy_text',{text:'Xin chào'}));
-  assert.equal(await runAgent('Sao chép đoạn văn bản xin chào',[],true),'Đã sao chép vào clipboard.');
-  assert.equal(launches[0].text,'xin chào');
+test('all retired desktop tools are rejected with no side effects',async()=>{
+  const before=files();
+  for(const [name,args,input] of [
+    ['open_app',{app:'notepad'},'Mở Notepad'],
+    ['open_note',{},'Mở ghi chú'],
+    ['create_note',{text:'test'},'Tạo ghi chú test'],
+    ['copy_text',{text:'test'},'Sao chép test']
+  ]){
+    reset(tool(name,args));
+    assert.match(await runAgent(input,[],true),/chưa thực hiện/i);
+    assert.equal(launches.length,0);
+    assert.deepEqual(files(),before);
+  }
 });
 test('no call means no fallback or fake success on action request',async()=>{
   reset(say('Ben đã lưu ghi chú thành công.')); const before=files();
@@ -102,7 +99,7 @@ test('aborted turn does not call model or tool',async()=>{
 });
 test('shared registry provides existing clock and file capability schemas only when available',()=>{
   const reg=createRegistry({getTime:()=>({}),readFile:()=>'',listDirectory:()=>'',writeFile:()=>''});
-  assert.deepEqual(reg.tools.map(t=>t.function.name),['open_app','open_note','create_note','copy_text','get_time','read_text_file','list_directory','write_file']);
+  assert.deepEqual(reg.tools.map(t=>t.function.name),['get_time','read_text_file','list_directory','write_file']);
   assert.equal(reg.resolve(call('write_file',{path:'a.txt',content:'x',extra:true})),null);
   assert.equal(reg.resolve(call('write_file',{path:'a.txt',content:'x'})).readOnly,false);
   assert.equal(reg.resolve(call('read_text_file',{path:'a.txt'})).readOnly,true);
@@ -116,12 +113,13 @@ test('unified read-only tool result is passed back to model without tool access'
 });
 test.after(()=>{fs.rmSync(root,{recursive:true,force:true});mock.restoreAll();});
 
- test('context-isolated retry executes a valid tool once',async()=>{
+ test('context-isolated retry executes a registered tool once',async()=>{
   const history=[{role:'user',content:'Xin chào'},{role:'assistant',content:'Chào cậu chủ'}];
-  reset(body=>body.messages.length>2?say('Tôi chưa rõ'):tool('create_note',{text:'retry-marker'}));
-  assert.equal(await runAgent('Lưu cho tôi một ghi chú: retry-marker',history,false),'Đã lưu ghi chú.');
-  assert.equal(requests.length,2); assert.equal(requests[1].body.messages.length,2);
-  assert.equal(requests[1].body.tool_choice,'auto'); assert.equal(files().filter(x=>x==='retry-marker').length,1);
+  let executions=0;const calls=[];
+  const context={checkAbort:s=>s?.throwIfAborted(),getTime:()=>{executions++;return {time:'12:00',timezone:'test'};},chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?say('Tôi chưa rõ'):tool('get_time',{});}};
+  assert.match(await runToolAgent('Xem giờ hiện tại',history,context),/12:00/);
+  assert.equal(calls.length,2);assert.equal(calls[1].messages.length,2);
+  assert.equal(executions,1);
  });
  test('retry does not force a tool or execute fabricated payload',async()=>{
   const history=[{role:'user',content:'Xin chào'}];

@@ -62,7 +62,7 @@ Read-Metric 'duplication' (Join-Path $dup 'jscpd-report.json') {
 }
 if ($StaticOnly) { foreach ($n in @('live-agent','live-plugin','live-memory','live-retrieval','live-workflow','multi-server-mcp','live-performance','live-task')) { Skip-Check $n 'StaticOnly requested' } }
 else {
-    Write-Host 'Live agent test creates up to six test notes, changes clipboard and conversation history.'
+    Write-Host 'Live agent test queries the local clock through Chat and Voice APIs; conversation history may change.'
     try { $ready = (Invoke-RestMethod 'http://127.0.0.1:3876/api/status' -TimeoutSec 5).ready } catch { $ready = $false }
     if ($ready) { Run-Check 'live-agent' 'node.exe' @('core/tests/live_tool_check.cjs') } else { Skip-Check 'live-agent' 'Core not ready; start JARVIS first' }
     Run-Check 'live-plugin' 'node.exe' @('evaluation/live_plugin.cjs')

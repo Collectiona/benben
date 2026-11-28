@@ -24,17 +24,11 @@ function unsupportedClaim(answer) {
     // Conservative output guard for the known false success patterns; not a proof against arbitrary hallucinations.
     return /(?:\b(?:da|dang|se)\s+(?:(?:gui|nhan|thuc hien)\s+lenh\s+)?(?:mo|bat|khoi dong|chay|luu|tao|ghi|ghi nho|copy|sao chep|xem|doc)\b|\b(?:mo|bat|luu|tao|ghi|copy|sao chep|xem)\b[^\n.!?]{0,120}\b(?:thanh cong|xong|cho cau chu)\b|\b(?:opened|saved|copied|launched|created|done successfully)\b|\b(?:ben|toi|jarvis)\s+(?:ghi nho|ghi chu|mo|bat|luu|tao|copy|sao chep|xem)\b)/.test(t);
 }
-function exactRequestedText(input, text) {
-    // Do not invent, translate or silently rewrite the payload of a note/clipboard action.
-    const value=String(text).normalize('NFC');
-    const start=input.toLocaleLowerCase('vi').indexOf(value.toLocaleLowerCase('vi'));
-    return start<0 ? null : input.slice(start,start+value.length);
-}
 function cleanContent(value) {
     return typeof value==='string' ? value.replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/<think>[\s\S]*$/gi,'').replace(/<\/think>/gi,'').trim() : '';
 }
 const NO_ACTION='Tôi chưa thực hiện thao tác nào. Cậu chủ nói rõ hơn yêu cầu nhé.';
-const SELECTION_PROMPT=`Chọn tối đa một công cụ khi người dùng yêu cầu thao tác rõ ràng. Có thể sửa lỗi nhận diện giọng nói nếu ý định rõ. Không gọi tool cho câu hỏi về ứng dụng, phủ định, giả định, hội thoại hoặc câu mơ hồ. Không tự điền nội dung ghi chú/clipboard. Mở ghi chú khác với mở Notepad. Chỉ gọi công cụ có trong danh sách. Không dùng lịch sử như bằng chứng rằng thao tác đã thực hiện. Nếu người dùng hỏi ngày giờ hiện tại, gọi get_time. Nếu không cần công cụ, trả lời tự nhiên bằng tiếng Việt, xưng tôi, gọi người dùng là cậu chủ, tên Ben. Nếu không có tool call, không được nói đã, đang hoặc sẽ thực hiện một thao tác máy tính hay lưu bộ nhớ. Khi không chắc ý định hoặc không có công cụ phù hợp, nói chưa thực hiện và hỏi lại. Không cần ghi nhớ câu trò chuyện bình thường. Trả lời ngắn gọn, tự nhiên; nếu được yêu cầu chi tiết thì trả lời đủ.`;
+const SELECTION_PROMPT=`Chọn tối đa một công cụ khi người dùng yêu cầu thao tác rõ ràng. Có thể sửa lỗi nhận diện giọng nói nếu ý định rõ. Không gọi tool cho câu hỏi giải thích chung không cần dữ liệu thực tế, phủ định, giả định, hội thoại hoặc câu mơ hồ. Không tự điền tham số không có căn cứ. Chỉ gọi công cụ có trong danh sách. Không dùng lịch sử như bằng chứng rằng thao tác đã thực hiện. Nếu người dùng hỏi ngày giờ hiện tại, gọi get_time. Nếu không cần công cụ, trả lời tự nhiên bằng tiếng Việt, xưng tôi, gọi người dùng là cậu chủ, tên Ben. Nếu không có tool call, không được nói đã, đang hoặc sẽ thực hiện một thao tác máy tính hay lưu bộ nhớ. Khi không chắc ý định hoặc không có công cụ phù hợp, nói chưa thực hiện và hỏi lại. Không cần ghi nhớ câu trò chuyện bình thường. Trả lời ngắn gọn, tự nhiên; nếu được yêu cầu chi tiết thì trả lời đủ.`;
 // Explicit opt-in for the first bounded, read-only workflow implementation.
 const MULTI_PREFIX=/^(?:nhiều bước|multi-step)\s*:\s*/iu;
 // Conservative automatic routing for explicitly sequential read requests.
@@ -122,11 +116,6 @@ async function runToolAgent(input, history, ctx) {
         const entry=registry.resolve(call);
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
         if (prohibitedIntent(command) && entry.name!=='get_time') return 'Tôi chưa thực hiện thao tác nào.';
-        if (['create_note','copy_text'].includes(entry.name)) {
-            const exact=exactRequestedText(command,entry.args.text);
-            if (exact===null) return 'Tôi chưa xác định được nguyên văn nội dung cần lưu hoặc sao chép. Chưa thực hiện.';
-            entry.args.text=exact;
-        }
         ctx.checkAbort(ctx.signal);
         console.log('[TOOL EXECUTE]',entry.name);
         let result;
