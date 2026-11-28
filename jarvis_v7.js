@@ -492,7 +492,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     const wantsFiles = requiresFileTools(userInput);
     const ctx = {
         chat, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
-        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens,
+        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
         getTime: () => executeLocalTool("get_time")
     };
     if(adaptiveSpeech && voiceMode && allowClarification) {
