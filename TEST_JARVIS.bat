@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo [TEST] Kiem thu Node (giao thuc, bridge, server, lo i core that qua LM Studio gia lap)...
-node --test scripts\bridge.test.js scripts\server.test.js scripts\core.test.js scripts\core_e2e.test.js
+node --test core/tests/*.test.js
 if errorlevel 1 (echo [TEST] NODE THAT BAI & pause & exit /b 1)
 set PY=python
 if exist ".venv\Scripts\python.exe" set PY=.venv\Scripts\python.exe
