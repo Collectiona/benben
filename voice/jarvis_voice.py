@@ -58,7 +58,8 @@ def say(*parts):
 
 
 def wake_strip(text):
-    found = WAKE.search(text)
+    text = text.lstrip()
+    found = WAKE.match(text)
     if not found:
         return False, text
     cleaned = (text[:found.start()] + ' ' + text[found.end():]).strip(' \t,.:!?')
@@ -183,8 +184,14 @@ class Voice:
                     say(f'[ASR FILTER] {reject_reason}')
                     continue
                 say('Cậu chủ:', utterance)
-                woke, cleaned = wake_strip(utterance)
                 now = time.monotonic()
+                woke, cleaned = wake_strip(utterance)
+                # During an active conversation retain ambiguous initial words;
+                # only a standalone name, explicit separator or stop is a wake prefix.
+                if woke and cleaned and now - self.last_wake <= WAKE_TIMEOUT:
+                    tail = utterance.lstrip()[WAKE.match(utterance.lstrip()).end():]
+                    if not tail.lstrip().startswith((',', ':', '.')) and not STOP_RE.match(cleaned):
+                        woke, cleaned = False, utterance
                 if woke:
                     self.last_wake = now
                 if not woke and (now - self.last_wake) > WAKE_TIMEOUT:
