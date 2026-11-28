@@ -4,7 +4,7 @@ const path=require('node:path');
 function key(s){return String(s).normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/đ/g,'d').replace(/[^\p{L}\p{N}]/gu,'');}
 function grams(s){const a=new Set();for(let i=0;i<s.length-1;i++)a.add(s.slice(i,i+2));return a;}
 function distance(a,b){let row=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){let next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,row[j]+1,row[j-1]+(a[i-1]===b[j-1]?0:1));row=next;}return row[b.length];}
-function similarity(a,b){a=key(a);b=key(b);if(!a||!b)return 0;const edit=1-distance(a,b)/Math.max(a.length,b.length);let prefix=0;while(prefix<Math.min(a.length,b.length,4)&&a[prefix]===b[prefix])prefix++;return Math.min(1,edit+prefix*.04);}
+function similarity(a,b){a=key(a);b=key(b);if(!a||!b)return 0;const edit=1-distance(a,b)/Math.max(a.length,b.length);let prefix=0;while(prefix<Math.min(a.length,b.length,4)&&a[prefix]===b[prefix])prefix++;return Math.min(1,edit+prefix*.08);}
 function createCandidateIndex(words){
  const entries=new Map(), index=new Map();
  for(const word of words){const k=key(word);if(k.length<3||k.length>40||entries.has(k))continue;entries.set(k,word);for(const g of grams(k)){if(!index.has(g))index.set(g,[]);index.get(g).push(k);}}
