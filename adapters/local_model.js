@@ -15,11 +15,11 @@ function createLocalModelAdapter(CONFIG, env = process.env) {
     const mode = env.JARVIS_LLM_THINKING_OPTION || (/qwen3/i.test(CONFIG.model) ? "qwen" : "none");
     if (!["qwen", "none"].includes(mode)) throw new Error("Invalid JARVIS_LLM_THINKING_OPTION");
     const thinkingOptions = mode === "qwen" ? {chat_template_kwargs:{enable_thinking:false}} : {};
-async function chat(messages, { tools = [], forceTool = false, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
+async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
     const body = {
         model: CONFIG.model,
         messages,
-        temperature: 0.2,
+        temperature,
         max_tokens: maxTokens,
         ...thinkingOptions
     };
