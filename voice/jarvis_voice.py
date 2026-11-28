@@ -62,8 +62,11 @@ def wake_strip(text):
     text = text.lstrip()
     found = WAKE.match(text)
     if not found:
-        suffix = re.search(r'[,，]\s*(?:ben|bên|bén)[.!?\s]*
-    cleaned = (text[:found.start()] + ' ' + text[found.end():]).strip(' \t,.:!?')
+        suffix = re.search(r'[,，]\s*(?:ben|bên|bén)[.!?\s]*$', text, re.I)
+        if suffix:
+            return True, text[:suffix.start()].strip()
+        return False, text
+    cleaned = text[found.end():].strip(' \t,.:!?')
     return True, cleaned
 
 
