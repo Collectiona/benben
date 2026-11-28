@@ -123,7 +123,10 @@ def main():
             sys.exit(1)
     core = tts_core.TTSCore(engine, player, emit=emit, voice=voice, log=log)
     emit({'event': 'ready'})
-    tts_core.serve(core, sys.stdin)
+    try:
+        tts_core.serve(core, sys.stdin)
+    except KeyboardInterrupt:
+        core.shutdown()
 
 
 if __name__ == '__main__':
