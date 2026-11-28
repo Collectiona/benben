@@ -450,7 +450,7 @@ async function handleTaskCommand(command,voice,signal){
         create:(name,text)=>createVerified(CONFIG.projectDir,name,text)});
 }
 async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined, allowClarification = true) {
-    userInput = require("./core/tool_agent").currentCommand(userInput);
+    userInput = require("./core/tool_agent").currentCommand(userInput, voiceMode);
     throwIfAborted(signal);
     if (isTaskCommand(userInput)) return handleTaskCommand(userInput,voiceMode,signal);
     taskWorkflow.clear();
