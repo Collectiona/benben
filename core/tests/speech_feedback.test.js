@@ -23,3 +23,7 @@ test('chat needs explicit choice and cannot accidentally select by number',()=>{
  const f=createSpeechFeedback();offer(f);assert.equal(f.take('1',false),null);
  offer(f);assert.equal(f.take('chọn 2',false).record.correct,'Ben Match');
 });
+
+test('voice can confirm by speaking the exact offered term',()=>{
+ const f=createSpeechFeedback();offer(f);assert.equal(f.take('Benchmark',true).record.correct,'Benchmark');
+});

@@ -48,7 +48,9 @@ test('actual runAgent and chat share the clock tool across chat and voice',async
   assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],false),/Thời gian hiện tại:/);
   assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);
   assert.equal(launches.length,0);
-  assert.equal(requests.length,2);assert.deepEqual(requests[0].body,requests[1].body);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[0].body.tools,requests[1].body.tools);
+  assert.deepEqual(requests[0].body.messages.slice(1),requests[1].body.messages.slice(1));
   assert.equal(requests[0].body.chat_template_kwargs.enable_thinking,false);
   assert.equal(requests[0].body.tool_choice,'auto');
   assert.ok(requests[0].body.tools.some(t=>t.function.name==='get_time'));

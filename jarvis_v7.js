@@ -495,7 +495,10 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens,
         getTime: () => executeLocalTool("get_time")
     };
-    if(adaptiveSpeech && voiceMode && allowClarification) ctx.clarifySpeech=args=>speechFeedback.offer(userInput,args);
+    if(adaptiveSpeech && voiceMode && allowClarification) {
+        ctx.clarifySpeech=args=>speechFeedback.offer(userInput,args);
+        ctx.speechSuggestions=async heard=>(await memory.speechMemory.suggest(heard)).map(x=>x.text);
+    }
     // Retain existing filesystem permission gate and no-overwrite rules.
     const handlers = {};
     if (wantsFiles) handlers.read_text_file = async ({path: file}) =>
@@ -530,6 +533,7 @@ async function main() {
     console.log("================================");
     console.log("       JARVIS LOCAL AGENT");
     console.log("[TOOL AGENT] unified-v1");
+    console.log("[TOOL AGENT] Adaptive Speech:",adaptiveSpeech?"ON":"OFF");
     console.log("================================");
 
     try {

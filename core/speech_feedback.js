@@ -27,7 +27,12 @@ function createSpeechFeedback({clock=Date.now,ttl=60000}={}) {
         const reject=/^(?:không có đáp án đúng|không cái nào|bỏ qua|hủy)$/u.test(t);
         if(!voice&&!/^chọn\s+/u.test(t)&&!reject){pending=null;return null;}
         if(reject){pending=null;return {reply:'Đã bỏ qua. Tôi chưa lưu từ nào.'};}
-        if(!m){pending=null;return null;}
+        if(!m){
+            const named=voice?p.options.filter(x=>clean(x).toLowerCase()===t):[];
+            pending=null;
+            if(named.length===1)return {command:p.before+named[0]+p.after,record:{heard:p.heard,correct:named[0],confirmed:true}};
+            return null;
+        }
         const numbers={'đầu tiên':1,'thứ nhất':1,'thứ hai':2,'thứ ba':3,'một':1,'hai':2,'ba':3};
         const n=numbers[m[1]]||Number(m[1]);
         if(!p.options[n-1])return {reply:'Lựa chọn không hợp lệ. Cậu chủ chọn lại nhé.'};

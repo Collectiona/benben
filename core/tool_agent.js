@@ -85,9 +85,17 @@ async function runToolAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
-    const prompt=SELECTION_PROMPT+(ctx.clarifySpeech?' Nếu văn bản giọng nói chứa từ có khả năng nhận diện sai và chưa rõ nghĩa, dùng clarify_speech để hỏi người dùng chọn. Không dùng cho từ mới nhưng có nghĩa rõ. choices phải là các từ hoặc tên riêng có âm hoặc chữ gần giống heard, không phải loại đối tượng như người, vật hay hành động. Nếu không rõ, bắt buộc gọi clarify_speech thay vì tự viết danh sách. Trả lời Voice tự nhiên, ngắn, xưng tôi và gọi cậu chủ.':'');
+    const prompt=SELECTION_PROMPT+(ctx.voice?' Voice: xưng tôi, gọi cậu chủ. Mặc định trả lời một hoặc hai câu ngắn. Nếu người dùng đính chính hoặc bổ sung, hiểu theo lượt trước và không lặp lại định nghĩa cũ.':'')+(ctx.clarifySpeech?' NGOẠI LỆ ưu tiên: clarify_speech là công cụ giao tiếp, không phải thao tác máy tính; được gọi cả với câu hỏi giải thích. Khi chưa hiểu một cụm có thể nghe sai, gọi clarify_speech với heard nguyên văn và choices là các cách viết gần âm, không phân loại người/vật/hành động. Không tự sinh danh sách hỏi lại.':'');
     const messages=[{role:'system',content:prompt},
         ...recentHistory(history).map(m=>m.role==='assistant'&&unsupportedClaim(m.content)?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
+    async function clarify(args){
+        const learned=ctx.speechSuggestions?await ctx.speechSuggestions(args.heard):[];
+        const ranked=candidates(args.heard,args.choices,learned);
+        const options=ranked.filter(x=>x.text.toLowerCase()!==args.heard.toLowerCase()).slice(0,2).map(x=>x.text);
+        if(options.length===1)options.push(args.heard);
+        console.log('[SPEECH CLARIFY]',options.length,'candidates');
+        return ctx.clarifySpeech({heard:args.heard,choices:options});
+    }
     let reply;
     try { reply=await ctx.chat(messages,{tools:registry.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal}); }
     catch(error) { ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool API:',error.message); return 'Không thể kết nối công cụ với model. Chưa thực hiện thao tác nào.'; }
@@ -117,12 +125,7 @@ async function runToolAgent(input, history, ctx) {
         const call=calls[0];
         const entry=registry.resolve(call);
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
-        if (entry.name==='clarify_speech' && ctx.clarifySpeech) {
-            const ranked=candidates(entry.args.heard,entry.args.choices);
-            const options=ranked.filter(x=>x.text.toLowerCase()!==entry.args.heard.toLowerCase()).slice(0,2).map(x=>x.text);
-            if(options.length===1)options.push(entry.args.heard);
-            return entry.execute({heard:entry.args.heard,choices:options});
-        }
+        if (entry.name==='clarify_speech' && ctx.clarifySpeech) return clarify(entry.args);
         if (prohibitedIntent(command) && entry.name!=='get_time') return 'Tôi chưa thực hiện thao tác nào.';
         ctx.checkAbort(ctx.signal);
         console.log('[TOOL EXECUTE]',entry.name);
@@ -150,6 +153,20 @@ async function runToolAgent(input, history, ctx) {
     if (!answer || (apparentAction(command)&&!prohibitedIntent(command)) || unsupportedClaim(answer)) {
         console.log('[TOOL RESULT] no_call_guard', !answer?'empty_content':unsupportedClaim(answer)?'unsupported_claim':'action_without_call');
         return NO_ACTION;
+    }
+    // Recovery only when the model itself signals uncertainty; never scan ordinary speech for arbitrary corrections.
+    if(ctx.clarifySpeech && /(?:không rõ nghĩa|không hiểu|không chắc|chưa rõ|không xác định|cách hiểu|ý cậu chủ|ý bạn|nói rõ|giải thích thêm)/iu.test(answer)){
+        const only=registry.tools.filter(t=>t.function.name==='clarify_speech');
+        try{
+            const recovery=await ctx.chat([{role:'system',content:'Xác định đúng cụm từ có khả năng bị STT nghe sai trong câu gốc. Gọi clarify_speech với heard nguyên văn và choices gồm các cách viết gần âm. Nếu không có cụm đáng nghi, trả lời ngắn không gọi công cụ. Không thực hiện thao tác.'},{role:'user',content:command},{role:'assistant',content:answer},{role:'user',content:'Xác định cụm nghe sai nếu có.'}],{tools:only,maxTokens:192,signal:ctx.signal});
+            ctx.checkAbort(ctx.signal);
+            const recovered=recovery?.tool_calls;
+            if(Array.isArray(recovered)&&recovered.length===1){
+                const entry=registry.resolve(recovered[0]);
+                if(entry?.name==='clarify_speech')return await clarify(entry.args);
+            }
+        }catch(error){ctx.checkAbort(ctx.signal);console.error('[SPEECH CLARIFY] recovery failed:',error.message);}
+        return 'Cậu chủ nói rõ hơn một chút được không ạ?';
     }
     // Same model response, no second ungrounded fallback Agent.
     return answer;

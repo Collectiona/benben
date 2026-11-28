@@ -96,6 +96,7 @@ function handler(req, res) {
   if(req.method==="GET" && url.pathname==="/api/voice-turns") return json(res,200,{turns:voiceTurns});
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, {
+      adaptiveSpeech: process.env.JARVIS_ADAPTIVE_SPEECH === '1',
       ready: bridge.ready,
       connected: !!bridge.child,
       busy: bridge.busy,
