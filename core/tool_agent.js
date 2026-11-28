@@ -6,7 +6,8 @@ const {candidates}=require('./speech_candidates');
 // These patterns are a safety net only, never a means to select a tool.
 // Do not confuse a request to explain a tool with an instruction to execute it.
 function fold(text) { return String(text).normalize('NFD').replace(/\p{M}/gu,'').replace(/đ/gi,'d').toLowerCase(); }
-function currentCommand(input) {
+function currentCommand(input, preserveVoiceName = false) {
+    if (preserveVoiceName) return String(input).normalize('NFC').trim().replace(/^(?:ben|jarvis)\s*[,，:]\s*/iu,'').trim();
     return String(input).normalize('NFC').trim().replace(/^(?:(?:ben|jarvis|ờ|ừ|ừm|à)[,，:\s]+)+/iu,'').trim();
 }
 function prohibitedIntent(input) {
@@ -80,12 +81,12 @@ async function runReadWorkflow(command, registry, ctx) {
     return partial('Workflow chưa hoàn tất.');
 }
 async function runToolAgent(input, history, ctx) {
-    const command=currentCommand(input);
+    const command=currentCommand(input,ctx.voice===true);
     const registry=createRegistry(ctx);
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
-    const prompt=SELECTION_PROMPT+(ctx.voice?' Voice: xưng tôi, gọi cậu chủ. Mặc định trả lời một hoặc hai câu ngắn. Nếu người dùng đính chính hoặc bổ sung, hiểu theo lượt trước và không lặp lại định nghĩa cũ.':'')+(ctx.clarifySpeech?' NGOẠI LỆ ưu tiên: clarify_speech là công cụ giao tiếp, không phải thao tác máy tính; được gọi cả với câu hỏi giải thích. Khi chưa hiểu một cụm có thể nghe sai, gọi clarify_speech với heard nguyên văn và choices là các cách viết gần âm, không phân loại người/vật/hành động. Không tự sinh danh sách hỏi lại.':'');
+    const prompt=SELECTION_PROMPT+(ctx.voice?' Voice: xưng tôi, gọi cậu chủ. Mặc định trả lời một hoặc hai câu ngắn. Nếu người dùng đính chính hoặc bổ sung, hiểu theo lượt trước và không lặp lại định nghĩa cũ.':'')+(ctx.clarifySpeech?' NGOẠI LỆ ưu tiên: clarify_speech là công cụ giao tiếp, không phải thao tác máy tính; được gọi cả với câu hỏi giải thích. Khi lời nói có cụm từ tách bất thường, gần âm thuật ngữ khác hoặc tên riêng không phù hợp ngữ cảnh, ưu tiên hỏi xác nhận thay vì tự giải nghĩa một phần của cụm. Khi chưa hiểu một cụm có thể nghe sai, gọi clarify_speech với heard nguyên văn và choices là các cách viết gần âm, không phân loại người/vật/hành động. Không tự sinh danh sách hỏi lại.':'');
     const messages=[{role:'system',content:prompt},
         ...recentHistory(history).map(m=>m.role==='assistant'&&unsupportedClaim(m.content)?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
     async function clarify(args){
