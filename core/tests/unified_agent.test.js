@@ -8,6 +8,7 @@ const Module=require('node:module');
 const {EventEmitter}=require('node:events');
 const cp=require('node:child_process');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-unified-'));
+process.env.JARVIS_ADAPTIVE_SPEECH='0'; // baseline tests must not inherit experimental runtime settings
 process.env.JARVIS_PROJECT_DIR=root;
 process.env.JARVIS_LM_CHAT_URL='http://127.0.0.1:1234/v1/chat/completions';
 process.env.JARVIS_LLM_MODEL='qwen3-4b';
