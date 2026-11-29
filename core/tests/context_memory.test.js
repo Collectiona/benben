@@ -27,3 +27,16 @@ test('follow-up answer receives contextual query and bounded evidence',async()=>
  let messages;const s=service('root',{chat:async m=>{messages=m;return {content:'ABC'}},cleanAnswer:s=>s});
  const a=await s.answerFromMemory('Còn mã?', [{file:'a.md',text:'Polaris code ABC'},{file:'b.md',text:'x'.repeat(9000)}],[{role:'user',content:'Polaris'}]);assert.match(messages.at(-1).content,/Polaris/);assert.match(a,/a\.md/);assert.doesNotMatch(a,/b\.md/);
 });
+
+test('lexical conditioning uses source files, refreshes edits, and never calls embedding',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-peek-'));fs.mkdirSync(path.join(root,'memory'));
+ const p=path.join(root,'memory','projects.md');fs.writeFileSync(p,'- Polaris uses SQLite\n');let reads=0;
+ try {
+   const m=service(root,{readMemoryFile:async f=>{reads++;return fs.promises.readFile(path.join(root,f),'utf8');},embedTexts:async()=>{throw Error('must not embed');}});
+   assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses SQLite']);
+   assert.deepEqual(await m.peekMemory('unrelated'),[]);assert.equal(reads,1);
+   fs.writeFileSync(p,'- Polaris uses PostgreSQL\n');
+   assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses PostgreSQL']);assert.equal(reads,2);
+   fs.unlinkSync(p);assert.deepEqual(await m.peekMemory('Polaris'),[]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
