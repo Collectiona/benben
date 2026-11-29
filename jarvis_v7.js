@@ -475,6 +475,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
+        semanticMemoryRoute: process.env.JARVIS_SEMANTIC_MEMORY === '1' ? memory.semanticMemoryRoute : undefined,
         validateMemoryEvidence: validateRetrievalEvidence,
         insufficientMemoryAnswer,
         getTime: () => executeLocalTool("get_time"),
@@ -483,7 +484,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
             throwIfAborted(signal);
             const hits = await searchMemory(query);
             throwIfAborted(signal);
-            return require('./core/context_budget').boundedEvidence(hits).map(h=>({text:h.text, file:h.file, line:h.line}));
+            return require('./core/context_budget').boundedEvidence(hits).map(h=>({text:h.text, file:h.file, line:h.line, source_type:h.source_type}));
         }
     };
     if(adaptiveSpeech && voiceMode && allowClarification) {
@@ -791,7 +792,7 @@ module.exports = {
     createThinkFilter,
     ModelOutputError,
     answerFromMemory,
-    diagnosticMemory: {peek:query=>memory.peekMemory(query),search:query=>memory.searchMemory(query),loadCache:()=>memory.loadVectorCache()}
+    diagnosticMemory: {peek:query=>memory.peekMemory(query),search:query=>memory.searchMemory(query),loadCache:()=>memory.loadVectorCache(),semanticRoute:memory.semanticMemoryRoute,semanticEvidence:memory.semanticEvidenceCheck}
 };
 
 if (require.main === module) {
