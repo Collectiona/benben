@@ -3,3 +3,5 @@ sounddevice>=0.5,<1
 numpy>=1.26,<3
 pyttsx3>=2.98,<3
 vieneu
+nvidia-cublas-cu12; platform_system == 'Windows'
+nvidia-cudnn-cu12>=9,<10; platform_system == 'Windows'
