@@ -468,32 +468,18 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         return handleExplicitWrite(explicitContent);
     }
 
-    // 2. Câu hỏi về thông tin đã lưu
-    const refersToDesktopNote = /(?:ghi chú|\bnotes?\b)/iu.test(userInput) && !/(?:bộ nhớ|\bmemory\b)/iu.test(userInput);
-    const memoryKind = refersToDesktopNote ? false : memoryQuestionKind(userInput);
-
-    if (memoryKind === "strong" && !requiresFileTools(userInput)) {
-        console.log("\n[Memory Router] Chuyển đến Memory Retrieval Engine.");
-        return answerFromMemory(userInput, null, history, voiceMode, onChunk, signal);
-    }
-
-    if (memoryKind === "weak" && !requiresFileTools(userInput)) {
-        const hits = await searchMemory(stripJarvisPrefix(userInput));
-
-        if (hits.length > 0) {
-            console.log("\n[Memory Router] Có dữ liệu liên quan trong bộ nhớ.");
-            return answerFromMemory(userInput, hits, history, voiceMode, onChunk, signal);
-        }
-
-        console.log("\n[Memory Router] Không có dữ liệu liên quan, trả lời như câu hỏi chung.");
-    }
-
     // 3. Shared tool-aware Agent for both Chat and Voice. Memory remains a dedicated service.
     const wantsFiles = requiresFileTools(userInput);
     const ctx = {
         chat, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
-        getTime: () => executeLocalTool("get_time")
+        getTime: () => executeLocalTool("get_time"),
+        recallMemory: async ({query}) => {
+            throwIfAborted(signal);
+            const hits = await searchMemory(query);
+            throwIfAborted(signal);
+            return require('./core/context_budget').boundedEvidence(hits).map(h=>({text:h.text, file:h.file, line:h.line}));
+        }
     };
     if(adaptiveSpeech && voiceMode && allowClarification) {
         ctx.clarifySpeech=args=>speechFeedback.offer(userInput,args);
