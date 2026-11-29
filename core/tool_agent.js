@@ -147,7 +147,7 @@ async function executeAgent(input, history, ctx) {
     ctx.checkAbort(ctx.signal);
     // Explicit observation routes are read-only, schema-validated and registered
     // by plugins. Do not put their schemas in unrelated model requests.
-    const observationCommand=ctx.voice?command.replace(/^(?:ben|jarvis)[,，:\\s]+/iu,'').trim():command;
+    const observationCommand=ctx.voice?command.replace(/^(?:ben|jarvis)[,，:\s]+/iu,'').trim():command;
     let observation=!prohibitedIntent(observationCommand)?registry.matchObservation?.(observationCommand):null;
     // Only ambiguous voice inputs near a registered read-only intent require
     // model disambiguation. Ordinary chat and exact observations stay fast.
