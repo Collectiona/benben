@@ -338,6 +338,9 @@ function memoryQuestionKind(input) {
     if (isMemorySourceQuestion(text)) return "strong";
     if (!isQuestionLike(text)) return false;
     if (STRONG_REF.test(text)) return "strong";
+    // A question about a specific named project is a private-fact candidate,
+    // unlike asking for a definition of "project" or general project advice.
+    if (/(?<![\p{L}\p{N}])dự án\s+[\p{L}\p{N}][\p{L}\p{N}_.-]*(?:\s+[\p{L}\p{N}_.-]+){0,3}\s+(?:dùng|sử dụng|đang|đã|có|là của|được xây dựng|hoàn thành)(?![\p{L}\p{N}])/iu.test(text)) return "strong";
     if (WEAK_REF.test(text)) return "weak";
 
     return false;
@@ -409,7 +412,8 @@ function isWhyQuestion(text) {
 }
 
 function isCausalEvidence(text) {
-    return /(?:vì|bởi vì|do đó|lý do|nhằm|để có thể|để giúp|để cải thiện|để tối ưu)/iu.test(text);
+    if (/(?:chưa|không)\s+(?:có|biết|ghi nhận|lưu|xác định)\s+(?:[^.!?]{0,24}\s+)?(?:lý do|nguyên nhân|động cơ)/iu.test(text)) return false;
+    return /(?:vì|bởi vì|lý do|nhằm|để có thể|để giúp|để cải thiện|để tối ưu)/iu.test(text);
 }
 
 function validateRetrievalEvidence(query, hits, history = []) {
