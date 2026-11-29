@@ -13,7 +13,7 @@ if(process.env.JARVIS_ADAPTIVE_SPEECH==='1')ctx.clarifySpeech=never;
 const registry=createRegistry(ctx);
 const full=makePrompt(ctx);
 const baseline='Bạn là trợ lý. Trả lời câu hỏi.';
-const source=fs.readFileSync(require.resolve('../core/tool_agent'),'utf8');
+const source=fs.readFileSync(require.resolve('../core/tool_agent'),'utf8').replace(/\r\n?/g,'\n'); // JS template literals normalize source line endings.
 // Extract the exact existing literals, not an independently rewritten prompt.
 const selection=source.match(/^const SELECTION_PROMPT = ('(?:[^'\\]|\\.)*');$/m);
 const anchor=source.match(/^const STYLE_ANCHOR = (\x60[^\x60]*\x60);$/m);
