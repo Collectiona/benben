@@ -158,30 +158,42 @@ test('conversation summary uses recent turns without memory lookup',async()=>{
   assert.match(await runAgent('Tóm tắt những gì chúng ta vừa nói.',history,true),/RAM và VRAM/);
   assert.equal(requests.length,1);
   assert.ok(requests[0].body.messages.some(m=>m.content==='Giải thích RAM và VRAM'));
-  assert.ok(requests[0].body.tools.some(t=>t.function.name==='recall_memory'));
+  assert.equal(requests[0].body.tools,undefined);
+  assert.doesNotMatch(requests[0].body.messages[0].content,/Dữ liệu bộ nhớ dài hạn tham khảo/);
 });
-test('memory tool is optional and its result is grounded with conversation context',async()=>{
+test('memory fallback retrieves once before inference and preserves context',async()=>{
   const history=[{role:'user',content:'Chào Ben'},{role:'assistant',content:'Chào cậu chủ'}];
-  const calls=[];
-  const ctx={checkAbort:s=>s?.throwIfAborted(),recallMemory:async()=>[{text:'User likes tea',file:'preferences.md'}],chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?tool('recall_memory',{query:'drink preference'}):say('Cậu chủ thích trà.');}};
+  const calls=[];let recalls=0;
+  const ctx={checkAbort:s=>s?.throwIfAborted(),memoryQuestion:()=>true,peekMemory:async()=>[],recallMemory:async()=>{recalls++;return [{text:'User likes tea',file:'preferences.md'}];},chat:async(messages,opts)=>{calls.push({messages,opts});return say('Cậu chủ thích trà.');}};
   assert.equal(await runToolAgent('Tôi thích uống gì?',history,ctx),'Cậu chủ thích trà.');
-  assert.equal(calls.length,2);
-  assert.ok(calls[1].messages.some(m=>m.role==='tool'&&m.content.includes('User likes tea')));
-  assert.equal(calls[1].opts.tools,undefined);
+  assert.equal(calls.length,1);assert.equal(recalls,1);
+  assert.match(calls[0].messages[0].content,/User likes tea/);
+  assert.deepEqual(calls[0].messages.slice(1,-1),history);
+  assert.deepEqual(calls[0].opts.tools,[]);
 });
-
-test('style anchor is last in system prompt for both channels; history remains intact',async()=>{
+test('factual and tool-selection prompts omit style examples while social voice preserves concise uncertainty',async()=>{
   const {makePrompt}=require('../tool_agent');
   for (const voice of [false,true]) {
     const prompt=makePrompt({voice},[{text:'A stored fact'}]);
-    assert.ok(prompt.indexOf('A stored fact')<prompt.indexOf('Ví dụ về cách diễn đạt'));
-    assert.match(prompt,/cậu chủ mệt không\?$/);
+    assert.match(prompt,/A stored fact/);
+    assert.doesNotMatch(prompt,/Ví dụ về cách diễn đạt|Nói tự nhiên, ngắn gọn/);
+    assert.doesNotMatch(makePrompt({voice},[],'select'),/Ví dụ về cách diễn đạt|Nói tự nhiên, ngắn gọn/);
   }
   const history=[{role:'user',content:'Explain caching'},{role:'assistant',content:'**Cache** stores data.'}];
   const calls=[];const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),chat:async(messages,opts)=>{calls.push({messages,opts});return say('Tôi đây, cậu chủ.');}};
   assert.equal(await runToolAgent('Chào ông',history,ctx),'Tôi đây, cậu chủ.');
   assert.deepEqual(calls[0].messages.slice(1,-1),history);
+  assert.match(calls[0].messages[0].content,/kể cả khi không biết/);
+  assert.match(calls[0].messages[0].content,/Xưng tôi/);
+  assert.deepEqual(calls[0].opts.tools,[]);
   assert.equal(calls.length,1);
+});
+test('recent summary never peeks or recalls memory even when classifier matches',async()=>{
+  const ctx={voice:true,checkAbort(){},memoryQuestion:()=>true,peekMemory:async()=>{throw Error('unexpected peek');},recallMemory:async()=>{throw Error('unexpected recall');},chat:async(messages,opts)=>{assert.deepEqual(opts.tools,[]);return say('Vừa trao đổi về RAM.');}};
+  let peeks=0,recalls=0;
+  ctx.peekMemory=async()=>{peeks++;return [];};ctx.recallMemory=async()=>{recalls++;return [];};
+  assert.match(await runToolAgent('Tóm tắt những gì chúng ta vừa nói.',[{role:'user',content:'RAM là gì?'}],ctx),/RAM/);
+  assert.equal(peeks,0);assert.equal(recalls,0);
 });
 test('relevant memory evidence reaches initial model request without tool call or extra inference',async()=>{
   const calls=[];let peeks=0;
