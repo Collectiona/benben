@@ -6,6 +6,9 @@ where node >nul 2>nul || (echo [ERROR] Can cai Node.js. & pause & exit /b 1)
 if not exist ".venv\Scripts\python.exe" (echo [ERROR] Run SETUP_JARVIS_VOICE.bat first. & pause & exit /b 1)
 if not defined JARVIS_ADAPTIVE_SPEECH set "JARVIS_ADAPTIVE_SPEECH=1"
 if not defined JARVIS_VOICE_OFFLINE set "JARVIS_VOICE_OFFLINE=1"
+if not defined JARVIS_COMPUTER_AWARENESS set "JARVIS_COMPUTER_AWARENESS=1"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0scripts\restart_voice_core.ps1"
+if errorlevel 1 (echo [ERROR] Cannot safely restart BEN Core. & pause & exit /b 1)
 if exist "models\hf\hub" set "HF_HOME=%CD%\models\hf"
 powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:3876/api/status | Out-Null; exit 0 } catch { exit 1 }"
 if errorlevel 1 (
