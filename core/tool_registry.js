@@ -23,11 +23,12 @@ function createRegistry(ctx) {
         if (entries.has(name)) throw new Error('Duplicate tool '+name);
         entries.set(name, {spec,execute,readOnly});
     }
-    function addObservation({name,schema,match,execute}) {
+    function addObservation({name,schema,match,execute,intents=[]}) {
         if(!/^[a-z][a-z0-9_]{0,63}$/.test(name)||typeof match!=='function'||typeof execute!=='function'||observations.has(name)) throw Error('Invalid observation registration');
         validateSchema(schema);
         if(schema.type!=='object')throw Error('Invalid observation schema');
-        observations.set(name,{name,schema,match,execute});
+        if(!Array.isArray(intents)||intents.length>16||!intents.every(i=>typeof i.description==='string'&&i.description.length<=300&&Array.isArray(i.examples)&&i.examples.length<=20&&i.examples.every(e=>typeof e==='string'&&e.length<=250)&&validateValue(i.args,schema)))throw Error('Invalid observation intents');
+        observations.set(name,{name,schema,match,execute,intents});
     }
     loadPlugins({ctx, add, definition, addObservation});
     for (const t of ctx.extraMcpCapabilities || []) {
@@ -35,6 +36,11 @@ function createRegistry(ctx) {
         add({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}},args=>t.execute(args,ctx.signal),{readOnly:true});
     }
     return {
+        observationIntents: [...observations.values()].map(({name,intents})=>({name,intents})),
+        resolveObservation(name,args) {
+            const o=observations.get(name);
+            return o&&validateValue(args,o.schema)?{name,args,execute:o.execute}:null;
+        },
         matchObservation(command) {
             const matches=[];
             for(const o of observations.values()) {
