@@ -201,7 +201,7 @@ async function executeAgent(input, history, ctx) {
         if (calls.length!==1) return 'Tôi chưa thực hiện. Cậu chủ yêu cầu từng thao tác một nhé.';
         const call=calls[0];
         const entry=registry.resolve(call);
-        if (!route.tools.some(t=>t.function.name===call?.function?.name)) return 'Công cụ không được cấp quyền cho yêu cầu này. Chưa thực hiện thao tác nào.';
+        if (!route.tools.some(t=>t.function.name===call?.function?.name)) return 'Công cụ chưa được cấp quyền cho yêu cầu này. Chưa thực hiện thao tác nào.';
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
         if (entry.name==='clarify_speech' && ctx.clarifySpeech) return clarify(entry.args);
         if (prohibitedIntent(command) && entry.name!=='get_time' && entry.name!=='recall_memory') return 'Tôi chưa thực hiện thao tác nào.';
