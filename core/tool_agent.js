@@ -180,7 +180,29 @@ async function executeAgent(input, history, ctx) {
             return 'Tôi chưa lấy được trạng thái hiện tại của máy tính.';
         }
     }
-    let evidence=[];
+    let evidence=[],route;
+    if(ctx.semanticMemoryRoute){
+        // Tool authorization and explicit summaries remain independent of memory.
+        route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,{...ctx,memoryQuestion:()=>false},registry,[]);
+        if(route.kind!=='tool'&&!uncertainObservation&&!recentSummary(command)){
+            let decision;
+            try{decision=await ctx.semanticMemoryRoute(command,history);}
+            catch(error){
+                ctx.checkAbort(ctx.signal);
+                console.warn('[MEMORY GATE] embedding_unavailable');
+                return 'Tôi chưa xác định được dữ kiện cần dùng. Cậu chủ thử lại nhé.';
+            }
+            ctx.checkAbort(ctx.signal);
+            route={kind:decision.kind,tools:[]};
+            evidence=decision.evidence;
+            console.log('[SEMANTIC ROUTE]',JSON.stringify({kind:route.kind,reason:decision.reason,entries:evidence.length,ms:decision.elapsedMs}));
+            if(route.kind==='memory'&&!evidence.length){
+                console.log('[MEMORY GATE] abstain:no_admitted_evidence');
+                return 'Tôi chưa tìm thấy dữ kiện đủ căn cứ trong bộ nhớ, cậu chủ.';
+            }
+        }
+    }else{
+
     if (ctx.peekMemory && !recentSummary(command) && !uncertainObservation) {
         try { evidence=await ctx.peekMemory(command); }
         catch(error) { ctx.checkAbort(ctx.signal); console.warn('[MEMORY CONTEXT]',error.message); }
@@ -188,7 +210,7 @@ async function executeAgent(input, history, ctx) {
         if (!Array.isArray(evidence)) evidence=[];
         if(evidence.length) console.log('[MEMORY CONTEXT]',evidence.length,'matches');
     }
-    const route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,ctx,registry,evidence);
+    route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,ctx,registry,evidence);
     // Existing retrieval admits only threshold-qualified hits. Validate the
     // requested relation too, before calling the generator, not in its prompt.
     const privateQuestion=route.kind==='memory'&&!!ctx.memoryQuestion?.(command);
@@ -209,6 +231,7 @@ async function executeAgent(input, history, ctx) {
             console.log('[MEMORY GATE] abstain:no_evidence');
             return ctx.insufficientMemoryAnswer?.(command)||'Tôi chưa tìm thấy thông tin đủ liên quan trong bộ nhớ, cậu chủ.';
         }
+    }
     }
     if(process.env.JARVIS_DEBUG==='1') console.log('[AGENT ROUTE]',JSON.stringify({kind:route.kind,tools:route.tools.map(t=>t.function.name),evidence:evidence.length}));
     const summary=recentSummary(command);
