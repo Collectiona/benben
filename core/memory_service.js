@@ -524,6 +524,20 @@ async function labelVectors(){
 }
 const semanticPolicy=Object.freeze({intentMargin:0.02, evidenceMin:0.72, reasonMargin:0.02});
 function semanticScores(vector, labels){return labels.map(v=>cosine(vector,v));}
+// Raw topical overlap only: not a calibrated intent confidence.
+async function memoryOverlap(query, history=[], fixtureEntries=null){
+    const entries=fixtureEntries===null?await loadMemoryEntries():fixtureEntries;
+    if(!entries.length)return {best:null,high:false};
+    const [q]=await embedTexts([buildRetrievalQuery(query,history)],EMBED_QUERY_PREFIX);
+    let docs;
+    if(fixtureEntries===null)docs=await ensureVectors(entries);
+    else {
+        const vectors=await embedTexts(entries.map(e=>e.text),EMBED_DOC_PREFIX);
+        docs=entries.map((e,i)=>({...e,vector:vectors[i]}));
+    }
+    const best=Math.max(...docs.map(e=>cosine(q,e.vector)));
+    return {best,high:best>=semanticPolicy.evidenceMin};
+}
 async function semanticMemoryRoute(query, history=[], fixtureEntries=null){
     // fixtureEntries is only used by isolated diagnostics; runtime supplies none.
     const started=Date.now();
@@ -1479,6 +1493,7 @@ async function memoryMaintenance(mode) {
 return {
 speechMemory,
 semanticMemoryRoute,
+memoryOverlap,
 semanticEvidenceCheck,
 parseEntries,
 parseApproval,
