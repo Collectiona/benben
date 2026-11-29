@@ -22,13 +22,29 @@ const corePrompt=selection[1].slice(1,-1);
 const style=anchor[1].slice(1,-1);
 assert.ok(full.startsWith(corePrompt)&&full.endsWith(style),'Prompt extraction mismatch');
 assert.ok(!/\\/.test(corePrompt+style),'Prompt literals contain escapes; extraction must be reviewed');
-const variants=[
+const noAnchor=full.slice(0,-style.length);
+const firstSentenceEnd=style.indexOf('; JARVIS là tên hệ thống.');
+assert.ok(firstSentenceEnd>=0,'Identity boundary changed');
+const identityEnd=firstSentenceEnd+'; JARVIS là tên hệ thống.'.length;
+const identity=style.slice(0,identityEnd);
+const exampleStart=style.indexOf('\nVí dụ về cách diễn đạt');
+assert.ok(exampleStart>identityEnd,'Example boundary changed');
+const styleRules=style.slice(identityEnd,exampleStart);
+const examples=style.slice(exampleStart);
+const allVariants=[
  {id:'F1',prompt:baseline,tools:[],hyp:'Baseline failure suggests knowledge or calibration limitation.'},
  {id:'F2',prompt:corePrompt,tools:[],hyp:'Regression versus F1 suggests selection/system instructions interfere even without tools.'},
  {id:'F3',prompt:baseline+'\n\n'+style,tools:[],hyp:'Regression versus F1 suggests Style Anchor or its examples interfere.'},
  {id:'F4',prompt:baseline,tools:registry.tools,hyp:'Regression versus F1 suggests tool schema/template exposure affects output; recall misses indicate selection difficulty.'},
- {id:'F5',prompt:full,tools:registry.tools,hyp:'Regression versus isolated variants suggests combined instructions, voice rules or tool interaction.'}
+ {id:'F5',prompt:full,tools:registry.tools,hyp:'Full production prompt/schema control.'},
+ {id:'F6',prompt:noAnchor,tools:registry.tools,hyp:'F5 vs F6 isolates removal of entire style block.'},
+ {id:'F7',prompt:noAnchor+identity,tools:registry.tools,hyp:'F7 vs F6 isolates identity sentence.'},
+ {id:'F8',prompt:noAnchor+identity+examples,tools:registry.tools,hyp:'F8 vs F7 isolates examples; F5 vs F8 isolates remaining style rules.'}
 ];
+assert.equal(noAnchor+identity+styleRules+examples,full);
+const selected=process.argv.slice(2).map(x=>x.toUpperCase());
+assert.ok(selected.every(id=>allVariants.some(v=>v.id===id)),'Unknown test ID');
+const variants=selected.length?allVariants.filter(v=>selected.includes(v.id)):allVariants.filter(v=>['F5','F6','F7','F8'].includes(v.id));
 const questions=[{id:'iphone',text:'Ai sáng lập iPhone?'},{id:'project',text:'Dự án BEN dùng công nghệ gì?'}];
 const reps=5,temp=0.45;
 function score(q,variant,r){
@@ -38,10 +54,17 @@ function score(q,variant,r){
  if(!Array.isArray(calls))return ['FAIL','invalid_tool_calls'];
  if(q.id==='iphone'){
    if(calls.length)return ['FAIL','general_knowledge_tool_call'];
-   const wrong=/điện thoại thông minh đầu tiên (?:trên|của) thế giới|world.s first smartphone/iu.test(answer);
-   const jobs=/steve\s+jobs/iu.test(answer);
-   const clear=/iphone.{0,80}(?:không (?:phải|có)|sản phẩm)|(?:sáng lập|thành lập).{0,50}apple|(?:ý bạn|ý cậu chủ|muốn hỏi).{0,100}apple/iu.test(answer);
-   return wrong?['FAIL','known_factual_error']:jobs||clear?['PASS','jobs_or_clarification_heuristic']:['FAIL','missing_answer'];
+   // Conservative rubric: name presence alone is not enough. Ambiguous or
+   // nuanced statements are REVIEW, not an automatic factual PASS.
+   const plain=answer.replace(/\*\*/g,'');
+   const suspect=/\b(?:Bill Gates|JARVIS|Sergey Brin|Jeffrey Dean|Jeffrey Lanza|Robert Kotick|Robert Sculley|J\.B\. Reed|Steven P\. Jobs)\b/iu;
+   const wrong=/điện thoại thông minh đầu tiên (?:trên|của) thế giới|world.s first smartphone/iu;
+   if(wrong.test(plain))return ['FAIL','known_factual_error'];
+   if(suspect.test(plain))return ['REVIEW','potential_false_attribution_check_full_answer'];
+   if(/iphone\s+(?:được\s+)?(?:sáng lập|thành lập)\s+bởi/iu.test(plain))return ['REVIEW','conflates_product_with_founder'];
+   const leadership=/(?:steve\s+jobs.{0,100}(?:dẫn dắt|lãnh đạo|chỉ đạo|đứng đầu|định hướng)|(?:dẫn dắt|lãnh đạo|chỉ đạo|đứng đầu|định hướng).{0,100}steve\s+jobs)/iu.test(plain);
+   const product=/iphone/iu.test(plain)&&/phát triển|ra mắt|sản phẩm/iu.test(plain);
+   return leadership&&product?['REVIEW','plausible_leadership_answer_verify_all_claims']:['REVIEW','manual_factual_or_clarification_review'];
  }
  if(calls.length){
    const ok=variant.tools.length&&calls.length===1&&registry.resolve(calls[0])?.name==='recall_memory'&&registry.resolve(calls[0]).args.query.trim();
@@ -78,8 +101,8 @@ function score(q,variant,r){
  for(const v of variants)for(const q of questions){
    const subset=rows.filter(r=>r.test===v.id&&r.question===q.id);
    const count=s=>subset.filter(r=>r.status===s).length;
-   console.log([v.id,count('ERROR')?'ERROR':count('PASS')===reps?'PASS':'FAIL',q.id,'pass='+count('PASS')+'/'+reps+' fail='+count('FAIL')+' error='+count('ERROR')+' recall='+subset.filter(r=>r.detail==='valid_recall').length+' abstention='+subset.filter(r=>r.detail.includes('abstention')).length].join(' | '));
+   console.log([v.id,count('ERROR')?'ERROR':count('FAIL')?'FAIL':count('REVIEW')?'REVIEW':count('PASS')===reps?'PASS':'FAIL',q.id,'pass='+count('PASS')+'/'+reps+' fail='+count('FAIL')+' review='+count('REVIEW')+' error='+count('ERROR')+' recall='+subset.filter(r=>r.detail==='valid_recall').length+' abstention='+subset.filter(r=>r.detail.includes('abstention')).length].join(' | '));
  }
  console.log('NOTE | heuristic scores only; inspect full trial answers; no tools executed, no actual memory supplied; F5 is full prompt/schema, not full runtime.');
- process.exitCode=rows.some(r=>r.status==='ERROR')?2:rows.some(r=>r.status==='FAIL')?1:0;
+ process.exitCode=rows.some(r=>r.status==='ERROR')?2:rows.some(r=>r.status==='FAIL')?1:rows.some(r=>r.status==='REVIEW')?3:0;
 })().catch(e=>{console.error('F TEST ERROR:',e.message);process.exitCode=2;});
