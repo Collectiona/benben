@@ -139,8 +139,12 @@ async function runReadWorkflow(command, registry, ctx) {
     }
     return partial('Workflow chưa hoàn tất.');
 }
+const ROUTE_CLARIFY='Cậu chủ đang hỏi về thông tin riêng của chúng ta (1), hay kiến thức chung (2)?';
+function routeDisagreement(keywordPrivate,overlap){
+    return typeof overlap?.high==='boolean'&&keywordPrivate!==overlap.high;
+}
 async function executeAgent(input, history, ctx) {
-    const command=currentCommand(input,ctx.voice===true);
+    let command=currentCommand(input,ctx.voice===true);
     const registry=createRegistry(ctx);
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
@@ -181,7 +185,57 @@ async function executeAgent(input, history, ctx) {
         }
     }
     let evidence=[],route;
-    if(ctx.semanticMemoryRoute){
+    if(ctx.routeRecovery){
+        const recovery=ctx.routeRecovery;
+        let forced=null;
+        // Only an explicit answer to the immediately preceding clarification
+        // can replay a request. Never infer correction from an unrelated turn.
+        const last=history.at(-1),previous=history.at(-2);
+        if(last?.role==='assistant'&&last.content===ROUTE_CLARIFY&&previous?.role==='user'){
+            const choice=command.trim();
+            if(choice==='1'||choice==='2'){
+                forced=choice==='1'?'memory':'chat';
+                command=currentCommand(previous.content,ctx.voice===true);
+                history=history.slice(0,-2);
+                ctx.checkAbort(ctx.signal);
+                try{await recovery.save(command,history,forced);}
+                catch(error){console.warn('[ROUTE RECOVERY] correction_not_saved');}
+                ctx.checkAbort(ctx.signal);
+                console.log('[ROUTE RECOVERY] correction',forced);
+            }
+        }
+        route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,ctx,registry,[]);
+        if(forced||(!uncertainObservation&&route.kind!=='tool'&&!recentSummary(command)&&(questionLike(command)||route.kind==='memory'))){
+            const keywordPrivate=route.kind==='memory';
+            if(!forced){
+                try{forced=await recovery.get(command,history);}
+                catch(error){console.warn('[ROUTE RECOVERY] lookup_failed');}
+            }
+            if(!forced){
+                try{
+                    const overlap=await recovery.overlap(command,history);
+                    ctx.checkAbort(ctx.signal);
+                    if(routeDisagreement(keywordPrivate,overlap)){
+                        console.log('[ROUTE RECOVERY] disagreement');
+                        return ROUTE_CLARIFY;
+                    }
+                }catch(error){ctx.checkAbort(ctx.signal);console.warn('[ROUTE RECOVERY] overlap_unavailable');}
+            }
+            route={kind:forced||(keywordPrivate?'memory':'chat'),tools:[]};
+            if(route.kind==='memory'){
+                const validate=hits=>{
+                    const trusted=(Array.isArray(hits)?hits:[]).filter(h=>h&&typeof h.text==='string'&&['user_statement','user_confirmed','tool_verified'].includes(h.source_type));
+                    return ctx.validateMemoryEvidence?ctx.validateMemoryEvidence(command,trusted,history):trusted;
+                };
+                try{
+                    evidence=validate(ctx.peekMemory?await ctx.peekMemory(command):[]);
+                    if(!evidence.length&&ctx.recallMemory)evidence=validate(await ctx.recallMemory({query:ctx.retrievalQuery?ctx.retrievalQuery(command,history):command}));
+                }catch(error){ctx.checkAbort(ctx.signal);evidence=[];}
+                ctx.checkAbort(ctx.signal);
+                if(!evidence.length)return ctx.insufficientMemoryAnswer?.(command)||'Tôi chưa tìm thấy dữ kiện đủ căn cứ trong bộ nhớ, cậu chủ.';
+            }
+        }
+    }else if(ctx.semanticMemoryRoute){
         // Tool authorization and explicit summaries remain independent of memory.
         route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,{...ctx,memoryQuestion:()=>false},registry,[]);
         if(route.kind!=='tool'&&!uncertainObservation&&!recentSummary(command)){
@@ -328,4 +382,4 @@ async function runToolAgent(input, history, ctx) {
     if(warnings.length) console.log('[STYLE CHECK]',ctx.voice?'voice':'chat',warnings.join(','));
     return answer;
 }
-module.exports={runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn,recentSummary};
+module.exports={routeDisagreement,ROUTE_CLARIFY,runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn,recentSummary};
