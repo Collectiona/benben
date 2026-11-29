@@ -97,7 +97,9 @@ function format(snapshot) {
 function register({ctx,addObservation}) {
  if(typeof addObservation!=='function')return;
  const reader=ctx.observeDesktop || (process.platform==='win32'&&process.env.JARVIS_COMPUTER_AWARENESS==='1' ? scope=>observe(scope,{signal:ctx.signal}):null);
- if(!reader)return;
- addObservation({name:'desktop_windows',schema:SCHEMA,match,execute:async ({scope})=>format(await reader(scope))});
+ // Explicit observation requests must not fall through to model guesses
+ // when the Windows feature is disabled in the running Core.
+ if(!reader&&process.platform!=='win32')return;
+ addObservation({name:'desktop_windows',schema:SCHEMA,match,execute:async ({scope})=>reader?format(await reader(scope)):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
 }
 module.exports=Object.assign(register,{match,observe,parseSnapshot,format,SCHEMA});
