@@ -469,6 +469,33 @@ function rankEntries(query, entries, queryVector) {
         .slice(0, CONFIG.retrieveTopK);
 }
 
+// Cheap lexical conditioning from the existing source of truth. Cache only unchanged
+// local files; never cache failed reads. Semantic retrieval remains available on demand.
+const lexicalFiles = new Map();
+async function peekMemory(query) {
+    const entries = [];
+    for (const file of MEMORY_FILES) {
+        const relative = 'memory/' + file;
+        try {
+            const location = path.join(CONFIG.projectDir, relative);
+            const st = await fs.promises.lstat(location);
+            if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) continue;
+            const stamp = [st.mtimeMs, st.ctimeMs, st.size].join(':');
+            let cached = lexicalFiles.get(file);
+            if (!cached || cached.stamp !== stamp) {
+                cached = {stamp, entries:parseEntries(file, await readMemoryFile(relative))};
+                lexicalFiles.set(file,cached);
+            }
+            entries.push(...cached.entries);
+        } catch {
+            lexicalFiles.delete(file);
+        }
+    }
+    // Same retrieval thresholds, deduplication and top-K as the main service.
+    return boundedEvidence(rankEntries(query, entries, null), 1800)
+        .map(({file,line,text})=>({file,line,text}));
+}
+
 async function searchMemory(query) {
     const entries = await loadMemoryEntries();
 
@@ -1378,6 +1405,7 @@ triage,
 answerFromMemory,
 loadVectorCache,
 searchMemory,
+peekMemory,
 handleExplicitWrite,
 requiresFileTools,
 requiresTimeTool,
