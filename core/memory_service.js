@@ -170,7 +170,7 @@ function parseEntries(file, content) {
         .map((line, index) => {
             const match = line.match(/^\s*-\s+(.+?)\s*$/);
             return match
-                ? { file, text: match[1], line: index + 1 }
+                ? { file, text: match[1], line: index + 1, source_type: "unknown" }
                 : null;
         })
         .filter(Boolean);
@@ -191,7 +191,26 @@ async function loadMemoryEntries() {
     }
 
     if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY STORE]', JSON.stringify({filesRead, filesExpected:MEMORY_FILES.length, entries:entries.length}));
-    return entries;
+    return attachSources(entries);
+}
+
+// Existing journal is the provenance store. Legacy entries remain unknown;
+// matching an old journal event without provenance never upgrades trust.
+async function attachSources(entries) {
+    const latest = new Map();
+    try {
+        const journal = await readMemoryFile("memory/change_history.jsonl");
+        for (const line of journal.split(/\r?\n/)) {
+            try {
+                const e=JSON.parse(line);
+                if (!MEMORY_FILES.includes(e.file)) continue;
+                if(typeof e.oldText==="string") latest.delete(JSON.stringify([e.file,e.oldText]));
+                if(typeof e.newText==="string") latest.set(JSON.stringify([e.file,e.newText]),
+                    ["user_statement","user_confirmed","tool_verified","model_inference"].includes(e.source_type)?e.source_type:"unknown");
+            }catch{}
+        }
+    }catch{}
+    return entries.map(e=>({...e,source_type:latest.get(JSON.stringify([e.file,e.text]))||"unknown"}));
 }
 
 function countEntry(content, text) {
@@ -517,7 +536,7 @@ async function peekMemory(query) {
         console.log('[MEMORY STORE]',JSON.stringify({mode:'lexical',filesRead,filesExpected:MEMORY_FILES.length,entries:entries.length}));
         console.log('[MEMORY QUERY]',JSON.stringify({mode:'lexical',queryHash:textHash(query),hits:ranked.length,selected:selected.length,topKeyword:ranked[0]?.keyword??null,threshold:CONFIG.retrieveKeywordMin,phraseMin:CONFIG.retrievePhraseMin}));
     }
-    return selected.map(({file,line,text})=>({file,line,text}));
+    return attachSources(selected.map(({file,line,text})=>({file,line,text})));
 }
 
 async function searchMemory(query) {
@@ -884,13 +903,13 @@ async function updateIndexAfterReplace(file, oldText, newText) {
 
 // Ghi các mục đã được duyệt. Mỗi mục được xác minh riêng.
 let commitQueue = Promise.resolve();
-function commit(items) {
-    const job = commitQueue.then(() => commitSerial(items));
+function commit(items, sourceType = "unknown") {
+    const job = commitQueue.then(() => commitSerial(items, sourceType));
     commitQueue = job.catch(() => {});
     return job;
 }
 
-async function commitSerial(items) {
+async function commitSerial(items, sourceType) {
     await loadMemoryRules();
 
     const lines = [];
@@ -956,7 +975,8 @@ async function commitSerial(items) {
                 action: item.status,
                 file: item.file,
                 oldText: item.status === "update" ? item.oldText : null,
-                newText: item.text
+                newText: item.text,
+                source_type: ["user_statement","user_confirmed","tool_verified"].includes(sourceType)?sourceType:"unknown"
             });
             await appendToFile("memory/change_history.jsonl", event + "\n");
         } catch (error) {
@@ -1002,7 +1022,7 @@ async function handleExplicitWrite(content) {
         return `Trong bộ nhớ đã có thông tin gần giống: "${item.oldText}". Cậu chủ muốn thay bằng "${item.text}" không? Trả lời "có" để cập nhật, "không" để giữ nguyên.`;
     }
 
-    return commit([item]);
+    return commit([item], "user_statement");
 }
 
 // ========================================
