@@ -8,6 +8,7 @@ function coreFiles(root,dir='core') {
   return e.isFile()&&/\.(?:js|cjs|json)$/.test(e.name)?[rel]:[];
  });
 }
-function copyCore(root,target){for(const rel of coreFiles(root)){const to=path.join(target,rel);fs.mkdirSync(path.dirname(to),{recursive:true});fs.copyFileSync(path.join(root,rel),to);}}
-function hashCore(root){return coreFiles(root).map(rel=>[rel,crypto.createHash('sha256').update(fs.readFileSync(path.join(root,rel))).digest('hex')]);}
+function runtimeFiles(root){return [...coreFiles(root),path.join('config','persona.json')];}
+function copyCore(root,target){for(const rel of runtimeFiles(root)){const to=path.join(target,rel);fs.mkdirSync(path.dirname(to),{recursive:true});fs.copyFileSync(path.join(root,rel),to);}}
+function hashCore(root){return runtimeFiles(root).map(rel=>[rel,crypto.createHash('sha256').update(fs.readFileSync(path.join(root,rel))).digest('hex')]);}
 module.exports={copyCore,hashCore};
