@@ -679,7 +679,7 @@ async function processInput(req, signal, history) {
 
     const decision = resolvePendingDecision(memory.getPending(), input);
     if (decision.action === "approve") {
-        const reply = await commit(decision.items);
+        const reply = await commit(decision.items, "user_confirmed");
         memory.clearPending();
         jarvisReply(reply);
         return;
