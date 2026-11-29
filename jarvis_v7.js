@@ -474,6 +474,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         chat, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
         getTime: () => executeLocalTool("get_time"),
+        peekMemory: query => memory.peekMemory(query),
         recallMemory: async ({query}) => {
             throwIfAborted(signal);
             const hits = await searchMemory(query);
