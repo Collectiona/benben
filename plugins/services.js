@@ -2,6 +2,7 @@
 module.exports = ({ctx, add, definition}) => {
 const string = {type:'string'};
     if(ctx.clarifySpeech) add(definition('clarify_speech','Hỏi lại một cụm từ nhận diện giọng nói không rõ nghĩa. heard phải nguyên văn từ yêu cầu; choices là 2 hoặc 3 cách hiểu gần đúng. Không thực thi yêu cầu khi chưa xác nhận.',{heard:string,choices:{type:'array',items:string,minItems:2,maxItems:3}}),ctx.clarifySpeech);
+    if (ctx.recallMemory) add(definition('recall_memory','Tra cứu thông tin cá nhân hoặc dữ kiện dài hạn đã lưu khi lịch sử hội thoại hiện có không đủ. Không dùng để tóm tắt, giải thích hoặc tiếp tục nội dung đã có trong hội thoại. Không ghi dữ liệu.',{query:string}),ctx.recallMemory,{readOnly:true});
     if (ctx.getTime) add(definition('get_time','Lấy ngày, giờ và múi giờ hiện tại của máy tính.'),ctx.getTime,{readOnly:true});
     const discovered = new Map((ctx.mcpCapabilities || []).map(t=>[t.name,t.execute]));
     const readFile = discovered.get("read_text_file") || ctx.readFile;
