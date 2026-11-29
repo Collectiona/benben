@@ -505,6 +505,56 @@ function rankEntries(query, entries, queryVector) {
         .slice(0,CONFIG.retrieveTopK);
 }
 
+// Experimental semantic classification: same Nomic adapter, no generation,
+// no keyword lists. Contrast intent descriptions are embedded once per process.
+// A missing fact alone cannot distinguish a private question from general knowledge.
+const semanticDescriptions=[
+    'Truy xuất dữ kiện riêng đã được người dùng cung cấp hoặc lưu về bản thân, tài sản, sở thích, lịch sử, quyết định hay công việc chung.',
+    'Hỏi kiến thức phổ thông, giải thích khái niệm, tìm hiểu sự kiện công khai hoặc xin lời khuyên chung.',
+    'Giao tiếp xã giao, chia sẻ cảm xúc, phản hồi ngắn, tiếp tục hoặc kết thúc cuộc trò chuyện.',
+    'Hỏi nguyên nhân, động cơ hoặc lý do thực tế của một lựa chọn hay quyết định.',
+    'Hỏi thuộc tính, tên, thành phần, trạng thái hoặc thông tin mô tả.',
+    'Dữ kiện nêu nguyên nhân thực tế hoặc mục đích đã xác định của một quyết định.',
+    'Dữ kiện mô tả thuộc tính hoặc hoạt động mà không xác định nguyên nhân.'
+];
+let semanticLabels;
+async function labelVectors(){
+    if(!semanticLabels)semanticLabels=embedTexts(semanticDescriptions,EMBED_DOC_PREFIX).catch(e=>{semanticLabels=null;throw e;});
+    return semanticLabels;
+}
+const semanticPolicy=Object.freeze({intentMargin:0.02, evidenceMin:0.72, reasonMargin:0.02});
+function semanticScores(vector, labels){return labels.map(v=>cosine(vector,v));}
+async function semanticMemoryRoute(query, history=[], fixtureEntries=null){
+    // fixtureEntries is only used by isolated diagnostics; runtime supplies none.
+    const started=Date.now();
+    const entries=fixtureEntries===null?await loadMemoryEntries():fixtureEntries;
+    const contextual=buildRetrievalQuery(query,history);
+    const labels=await labelVectors();
+    const [q]=await embedTexts([contextual],EMBED_QUERY_PREFIX);
+    const scores=semanticScores(q,labels);
+    const docs=fixtureEntries===null?await ensureVectors(entries):entries.map((e,i)=>({...e,vector:null}));
+    if(fixtureEntries!==null&&docs.length){
+        const vectors=await embedTexts(docs.map(e=>e.text),EMBED_DOC_PREFIX);
+        docs.forEach((e,i)=>e.vector=vectors[i]);
+    }
+    const ranked=docs.map(e=>({...e,score:cosine(q,e.vector)})).sort((a,b)=>b.score-a.score);
+    const best=ranked[0]?.score??null;
+    const strongestOther=Math.max(scores[1],scores[2]);
+    const personal=scores[0]>=strongestOther+semanticPolicy.intentMargin
+        || (best!==null&&best>=semanticPolicy.evidenceMin&&scores[0]>=strongestOther);
+    const kind=personal?'memory':scores[2]>scores[1]?'social':'chat';
+    const reason=scores[3]>scores[4]+semanticPolicy.reasonMargin;
+    let hits=personal?ranked.filter(e=>e.score>=semanticPolicy.evidenceMin&&['user_statement','user_confirmed','tool_verified'].includes(e.source_type)):[];
+    if(reason&&hits.length){
+        // Compare the sentence's relation as well as query similarity. This
+        // heuristic is not entailment; validate with labelled real embeddings.
+        const vectors=await embedTexts(hits.map(e=>e.text),EMBED_QUERY_PREFIX);
+        hits=hits.filter((e,i)=>cosine(vectors[i],labels[5])>cosine(vectors[i],labels[6])+semanticPolicy.reasonMargin);
+    }
+    const evidence=boundedEvidence(hits.slice(0,CONFIG.retrieveTopK),1800).map(({file,line,text,source_type,score})=>({file,line,text,source_type,score}));
+    return {kind,reason,evidence,best, scores, elapsedMs:Date.now()-started,policy:semanticPolicy};
+}
+
 // Cheap lexical conditioning from the existing source of truth. Cache only unchanged
 // local files; never cache failed reads. Semantic retrieval remains available on demand.
 const lexicalFiles = new Map();
@@ -1416,6 +1466,7 @@ async function memoryMaintenance(mode) {
 
 return {
 speechMemory,
+semanticMemoryRoute,
 parseEntries,
 parseApproval,
 isMemoryQuestion,
