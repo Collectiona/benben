@@ -67,14 +67,22 @@ function socialTurn(input) {
     return /^(?:xin chào|chào|hello|hi|cảm ơn|thank(?:s| you)|tạm biệt|goodbye)(?:[\s,.!]*(?:ben|jarvis|ông|bạn))?[\s,.!]*$/iu.test(input)
         || (!questionLike(input) && /^(?:(?:hôm nay|nay|tôi|mình|ta|tớ|i)\s+){1,3}(?:mệt|buồn|chán|vui|khó chịu|stress|tired|sad|happy)(?:\s+(?:quá|lắm|thật|ghê|really|very))?[\s,.!]*$/iu.test(input));
 }
+function recentSummary(command) {
+    return /(?:tóm tắt|tổng kết|nhắc lại|summari[sz]e|recap)/iu.test(command)
+        && /(?:vừa|lúc nãy|cuộc trò chuyện này|hội thoại này|recent|this conversation|just discussed)/iu.test(command);
+}
 function selectRoute(command,ctx,registry,evidence) {
     const permitted=!prohibitedIntent(command);
-    const operation=permitted&&(apparentAction(command)||ctx.wantsFiles===true||ctx.wantsTime===true);
+    const explicitUse=/^(?:(?:hay|vui long|please)\s+)*(?:dung|su dung|goi|thuc hien|use|invoke|call|execute)\s+/iu.test(fold(command));
+    const operation=permitted&&(apparentAction(command)||explicitUse||ctx.wantsFiles===true||ctx.wantsTime===true);
+    // Explicit references to any registered capability are discovered dynamically.
+    const named=permitted&&explicitUse&&registry.tools.some(t=>fold(command).includes(fold(t.function.name)));
+    if(recentSummary(command))return {kind:'chat',tools:[]};
     // Unknown read-only extension capabilities stay available for non-question
     // requests rather than matching hardcoded application names.
     const extension=permitted&&!!ctx.extraMcpCapabilities?.length&&!questionLike(command)&&!socialTurn(command);
     const needsMemory=!!ctx.memoryQuestion?.(command);
-    if(operation||extension) return {kind:'tool',tools:registry.tools.filter(t=>t.function.name!=='recall_memory'||needsMemory||evidence.length>0)};
+    if(operation||extension||named) return {kind:'tool',tools:registry.tools.filter(t=>t.function.name!=='recall_memory'||needsMemory||evidence.length>0)};
     if(evidence.length||needsMemory)return {kind:'memory',tools:[]};
     return {kind:socialTurn(command)?'social':'chat',tools:[]};
 }
@@ -134,7 +142,7 @@ async function executeAgent(input, history, ctx) {
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
     let evidence=[];
-    if (ctx.peekMemory) {
+    if (ctx.peekMemory && !recentSummary(command)) {
         try { evidence=await ctx.peekMemory(command); }
         catch(error) { ctx.checkAbort(ctx.signal); console.warn('[MEMORY CONTEXT]',error.message); }
         ctx.checkAbort(ctx.signal);
@@ -193,7 +201,7 @@ async function executeAgent(input, history, ctx) {
         if (calls.length!==1) return 'Tôi chưa thực hiện. Cậu chủ yêu cầu từng thao tác một nhé.';
         const call=calls[0];
         const entry=registry.resolve(call);
-        if (!route.tools.some(t=>t.function.name===call?.function?.name)) return NO_ACTION;
+        if (!route.tools.some(t=>t.function.name===call?.function?.name)) return 'Công cụ không được cấp quyền cho yêu cầu này. Chưa thực hiện thao tác nào.';
         if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
         if (entry.name==='clarify_speech' && ctx.clarifySpeech) return clarify(entry.args);
         if (prohibitedIntent(command) && entry.name!=='get_time' && entry.name!=='recall_memory') return 'Tôi chưa thực hiện thao tác nào.';
@@ -240,4 +248,4 @@ async function runToolAgent(input, history, ctx) {
     if(warnings.length) console.log('[STYLE CHECK]',ctx.voice?'voice':'chat',warnings.join(','));
     return answer;
 }
-module.exports={runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn};
+module.exports={runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn,recentSummary};
