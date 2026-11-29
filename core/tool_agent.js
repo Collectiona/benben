@@ -181,7 +181,7 @@ async function executeAgent(input, history, ctx) {
         }
     }
     let evidence=[];
-    if (ctx.peekMemory && !recentSummary(command)) {
+    if (ctx.peekMemory && !recentSummary(command) && !uncertainObservation) {
         try { evidence=await ctx.peekMemory(command); }
         catch(error) { ctx.checkAbort(ctx.signal); console.warn('[MEMORY CONTEXT]',error.message); }
         ctx.checkAbort(ctx.signal);
@@ -202,7 +202,7 @@ async function executeAgent(input, history, ctx) {
     const prompt=makePrompt(ctx,evidence,route.kind==='tool'?'select':route.kind==='social'?'social':'answer')
         +(summary?'\nTóm tắt các chủ đề và yêu cầu có trong những lượt người dùng gần đây, theo thứ tự; bỏ lời chào nếu không quan trọng, không bỏ các yêu cầu ngắn như hỏi giờ. Chỉ mô tả nội dung đã trao đổi, không coi phát biểu cũ của assistant là dữ kiện đã xác minh.':'')
         +(route.kind==='chat'&&!summary?'\nNếu không chắc về dữ kiện, nói rõ không chắc; không đoán thêm tên, ngày tháng hoặc chi tiết.':'')
-        +(uncertainObservation?'\nLời nói có thể bị nhận sai. Chưa có quan sát máy tính mới; không dùng lịch sử để khẳng định trạng thái hiện tại. Nếu yêu cầu chưa rõ, hỏi lại ngắn gọn theo ngữ cảnh.':'')
+        +(uncertainObservation?'\nLời nói có thể bị nhận sai. Chưa có quan sát máy tính mới; không khẳng định trạng thái hiện tại. Nếu yêu cầu chưa rõ, hãy tự diễn đạt một câu hỏi làm rõ ngắn gọn.':'')
         +(route.kind==='memory'?'\nChỉ trả lời dữ kiện riêng có căn cứ trong bộ nhớ hoặc lịch sử. Nếu chưa đủ dữ liệu, nói rõ chưa đủ thông tin. Không cần gọi thêm công cụ.':'');
     if(process.env.JARVIS_DEBUG==='1') console.log('[MEMORY INJECT]',JSON.stringify({stage:'initial',entries:evidence.length,injected:evidence.length>0,tokensEstimated:evidence.length?estimateTokens(JSON.stringify(evidence)):0,lookupAvailable:!!ctx.peekMemory}));
     const messages=[{role:'system',content:prompt},
@@ -278,7 +278,8 @@ async function executeAgent(input, history, ctx) {
         }
     }
     const answer=cleanContent(reply?.content);
-    if (!answer || (apparentAction(command)&&!prohibitedIntent(command)) || unsupportedClaim(answer)) {
+    const clarification=uncertainObservation&&/\?\s*$/u.test(answer);
+    if (!answer || (apparentAction(command)&&!prohibitedIntent(command)&&!clarification) || unsupportedClaim(answer)) {
         console.log('[TOOL RESULT] no_call_guard', !answer?'empty_content':unsupportedClaim(answer)?'unsupported_claim':'action_without_call');
         return NO_ACTION;
     }
