@@ -75,3 +75,45 @@ test('application presentation groups windows, excludes desktop shell and duplic
  assert.doesNotMatch(observer.format(snapshot),/Program Manager|ApplicationFrameHost|Tab 1/);
  assert.equal(JSON.stringify(snapshot),original);
 });
+
+test('voice wake name without comma does not require model for explicit observation',async()=>{
+ let read=0;const ctx={voice:true,checkAbort(){},observeDesktop:async scope=>{read++;return fixture(scope)},chat:async()=>{throw Error('unexpected inference')}};
+ assert.match(await runToolAgent('Ben tôi đang dùng ứng dụng nào',[],ctx),/test-app/);
+ assert.equal(read,1);
+});
+test('noisy speech selects registered observation with one bounded intent call, then fresh evidence',async()=>{
+ for(const [q,scope] of [['Ben, tôi đang dùng bản dụng nào?','foreground'],['Ben lựa kê các câu sổ đang mở','windows'],['Ben liệt kê các cửu sổ đang mở','windows']]){
+  let calls=0,observations=0;
+  const ctx={voice:true,checkAbort(){},observeDesktop:async actual=>{assert.equal(actual,scope);observations++;return fixture(actual)},chat:async(messages,opts)=>{
+    calls++;assert.equal(opts.maxTokens,12);assert.equal(opts.temperature,0);assert.deepEqual(opts.tools,[]);
+    const input=JSON.parse(messages.at(-1).content);
+    assert.ok(input.recentUserTurns.includes('Tôi đang hỏi về máy tính'));
+    assert.ok(input.choices.length>0);return {content:'1'};
+  }};
+  assert.match(await runToolAgent(q,[{role:'user',content:'Tôi đang hỏi về máy tính'},{role:'assistant',content:'Tôi nghe đây.'}],ctx),/test-app/);
+  assert.equal(calls,1);assert.equal(observations,1);
+ }
+});
+test('unresolved observation uses neither stale assistant facts nor mutation tools',async()=>{
+ let calls=0,observations=0,peeks=0;
+ const ctx={voice:true,checkAbort(){},wantsFiles:true,observeDesktop:async()=>{observations++;return fixture('foreground')},peekMemory:async()=>{peeks++;return []},chat:async(messages,opts)=>{
+   calls++;assert.deepEqual(opts.tools,[]);
+   if(calls===1)return {content:'0'};
+   assert.doesNotMatch(JSON.stringify(messages),/STALE-BROWSER-NAME/);
+   assert.match(messages[0].content,/Chưa có quan sát máy tính mới/);
+   return {content:'Cậu chủ đang hỏi tên ứng dụng đang dùng phải không?'};
+ }};
+ const answer=await runToolAgent('Ben tôi đang dùng muốn dụng gì?', [{role:'user',content:'Hỏi ứng dụng đang dùng'},{role:'assistant',content:'STALE-BROWSER-NAME'}],ctx);
+ assert.match(answer,/\?$/);assert.equal(calls,2);assert.equal(observations,0);assert.equal(peeks,0);
+});
+test('wake-prefixed negation cannot authorize fuzzy observation',async()=>{
+ let calls=0;const ctx={voice:true,checkAbort(){},observeDesktop:async()=>{throw Error('must not observe')},chat:async(_,opts)=>{calls++;assert.notEqual(opts.maxTokens,12);return {content:'Được, tôi sẽ không kiểm tra.'}}};
+ await runToolAgent('Ben đừng liệt kê các cửa sổ đang mở',[],ctx);
+ assert.equal(calls,1);
+});
+test('intent shortlist discovers unrelated synthetic capabilities without app-name rules',()=>{
+ const {shortlist}=require('../observation_intent');
+ const descriptor={name:'sensor_read',intents:[{args:{scope:'temperature'},description:'Đọc nhiệt độ thiết bị',examples:['Nhiệt độ thiết bị hiện tại là bao nhiêu']}]};
+ assert.equal(shortlist('Nhiệt độ thiết bì hiện tại là bao nhiêu',[descriptor])[0].name,'sensor_read');
+ assert.deepEqual(shortlist('Xin chào',[descriptor]),[]);
+});
