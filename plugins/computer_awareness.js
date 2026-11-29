@@ -88,11 +88,33 @@ function observe(scope,{signal,run=execFile,platform=process.platform}={}) {
     });
  });
 }
-function format(snapshot) {
+// Presentation only. Preserve raw window identities for later UI discovery.
+function displayApps(windows) {
+ const seen=new Set(), apps=[];
+ for(const w of windows){
+   const process=String(w.process||'').trim(), title=String(w.title||'').trim();
+   // Only suppress known OS shell surfaces, not actual File Explorer windows.
+   if(/^explorer$/i.test(process)&&/^Program Manager$/i.test(title))continue;
+   // A host window with the same title as a real app is redundant.
+   if(/^ApplicationFrameHost$/i.test(process)&&windows.some(other=>other!==w&&!/^ApplicationFrameHost$/i.test(other.process)&&other.title.toLowerCase()===title.toLowerCase()))continue;
+   const label=/^ApplicationFrameHost$/i.test(process)?title:(process||title);
+   if(!label)continue;
+   const key=label.toLowerCase();
+   if(seen.has(key))continue;
+   seen.add(key);apps.push(label);
+ }
+ return apps;
+}
+function format(snapshot,{voice=false}={}) {
  const label=w=>[w.process||'Ứng dụng chưa xác định',w.title].filter(Boolean).join(' — ');
  if(snapshot.scope==='foreground')return snapshot.windows.length?'Cửa sổ đang hoạt động: '+label(snapshot.windows[0])+'.':'Tôi chưa xác định được cửa sổ đang hoạt động.';
- if(!snapshot.windows.length)return 'Tôi chưa tìm thấy cửa sổ hiển thị có tiêu đề.';
- return 'Các cửa sổ hiển thị có tiêu đề hiện tại:\n'+snapshot.windows.map((w,i)=>(i+1)+'. '+label(w)).join('\n')+(snapshot.truncated?'\nDanh sách giới hạn 30 cửa sổ.':'');
+ const apps=displayApps(snapshot.windows);
+ if(!apps.length)return 'Tôi chưa tìm thấy cửa sổ ứng dụng có tiêu đề.';
+ if(voice){
+   const names=apps.slice(0,5);
+   return 'Cậu chủ đang mở '+(snapshot.truncated?'ít nhất ':'')+apps.length+' nhóm ứng dụng: '+names.join(', ')+(apps.length>names.length?', và '+(apps.length-names.length)+' nhóm khác':'')+'.';
+ }
+ return 'Các ứng dụng có cửa sổ hiển thị:\n'+apps.map((name,i)=>(i+1)+'. '+name).join('\n')+(snapshot.truncated?'\nDanh sách nguồn giới hạn 30 cửa sổ.':'');
 }
 function register({ctx,addObservation}) {
  if(typeof addObservation!=='function')return;
@@ -100,6 +122,6 @@ function register({ctx,addObservation}) {
  // Explicit observation requests must not fall through to model guesses
  // when the Windows feature is disabled in the running Core.
  if(!reader&&process.platform!=='win32')return;
- addObservation({name:'desktop_windows',schema:SCHEMA,match,execute:async ({scope})=>reader?format(await reader(scope)):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
+ addObservation({name:'desktop_windows',schema:SCHEMA,match,execute:async ({scope})=>reader?format(await reader(scope),{voice:ctx.voice===true}):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
 }
-module.exports=Object.assign(register,{match,observe,parseSnapshot,format,SCHEMA});
+module.exports=Object.assign(register,{match,observe,parseSnapshot,format,displayApps,SCHEMA});
