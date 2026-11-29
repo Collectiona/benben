@@ -151,3 +151,21 @@ test('ordinary turn clears pending task, cannot confirm stale authorization',asy
  const approval=preview.match(/Xác nhận tác vụ [a-f0-9]{16}/)?.[0];assert.ok(approval);
  await runAgent('Xin chào',[],false);assert.match(await runAgent(approval,[],false),/Không có kế hoạch/);assert.equal(fs.existsSync(path.join(root,'task_outputs','stale.txt')),false);
 });
+
+test('conversation summary uses recent turns without memory lookup',async()=>{
+  const history=[{role:'user',content:'Giải thích RAM và VRAM'},{role:'assistant',content:'RAM và VRAM là hai loại bộ nhớ.'}];
+  reset(say('Chúng ta vừa trao đổi về RAM và VRAM.'));
+  assert.match(await runAgent('Tóm tắt những gì chúng ta vừa nói.',history,true),/RAM và VRAM/);
+  assert.equal(requests.length,1);
+  assert.ok(requests[0].body.messages.some(m=>m.content==='Giải thích RAM và VRAM'));
+  assert.ok(requests[0].body.tools.some(t=>t.function.name==='recall_memory'));
+});
+test('memory tool is optional and its result is grounded with conversation context',async()=>{
+  const history=[{role:'user',content:'Chào Ben'},{role:'assistant',content:'Chào cậu chủ'}];
+  const calls=[];
+  const ctx={checkAbort:s=>s?.throwIfAborted(),recallMemory:async()=>[{text:'User likes tea',file:'preferences.md'}],chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?tool('recall_memory',{query:'drink preference'}):say('Cậu chủ thích trà.');}};
+  assert.equal(await runToolAgent('Tôi thích uống gì?',history,ctx),'Cậu chủ thích trà.');
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].messages.some(m=>m.role==='tool'&&m.content.includes('User likes tea')));
+  assert.equal(calls[1].opts.tools,undefined);
+});
