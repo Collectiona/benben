@@ -189,13 +189,26 @@ async function executeAgent(input, history, ctx) {
         if(evidence.length) console.log('[MEMORY CONTEXT]',evidence.length,'matches');
     }
     const route=uncertainObservation?{kind:'chat',tools:[]}:selectRoute(command,ctx,registry,evidence);
-    // Only query semantic memory when lexical evidence is missing and the
-    // existing memory-intent classifier identifies a personal question.
-    if(route.kind==='memory'&&!evidence.length&&ctx.recallMemory){
-        try { evidence=await ctx.recallMemory({query:ctx.retrievalQuery?ctx.retrievalQuery(command,history):command}); }
-        catch(error){ctx.checkAbort(ctx.signal);console.warn('[MEMORY CONTEXT]',error.message);}
-        ctx.checkAbort(ctx.signal);
-        if(!Array.isArray(evidence))evidence=[];
+    // Existing retrieval admits only threshold-qualified hits. Validate the
+    // requested relation too, before calling the generator, not in its prompt.
+    const privateQuestion=route.kind==='memory'&&!!ctx.memoryQuestion?.(command);
+    const validate=hits=>{
+        const valid=hits.filter(h=>h&&typeof h.text==='string'&&h.text.trim());
+        return ctx.validateMemoryEvidence?ctx.validateMemoryEvidence(command,valid,history):valid;
+    };
+    if(route.kind==='memory'){
+        evidence=validate(evidence);
+        if(!evidence.length&&ctx.recallMemory){
+            try {
+                const hits=await ctx.recallMemory({query:ctx.retrievalQuery?ctx.retrievalQuery(command,history):command});
+                evidence=validate(Array.isArray(hits)?hits:[]);
+            }catch(error){ctx.checkAbort(ctx.signal);console.warn('[MEMORY CONTEXT]',error.message);}
+            ctx.checkAbort(ctx.signal);
+        }
+        if(privateQuestion&&!evidence.length){
+            console.log('[MEMORY GATE] abstain:no_evidence');
+            return ctx.insufficientMemoryAnswer?.(command)||'Tôi chưa tìm thấy thông tin đủ liên quan trong bộ nhớ, cậu chủ.';
+        }
     }
     if(process.env.JARVIS_DEBUG==='1') console.log('[AGENT ROUTE]',JSON.stringify({kind:route.kind,tools:route.tools.map(t=>t.function.name),evidence:evidence.length}));
     const summary=recentSummary(command);
