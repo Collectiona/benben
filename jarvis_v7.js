@@ -475,6 +475,8 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
+        validateMemoryEvidence: validateRetrievalEvidence,
+        insufficientMemoryAnswer,
         getTime: () => executeLocalTool("get_time"),
         peekMemory: query => memory.peekMemory(query),
         recallMemory: async ({query}) => {
