@@ -525,6 +525,33 @@ async function labelVectors(){
 const semanticPolicy=Object.freeze({intentMargin:0.02, evidenceMin:0.72, reasonMargin:0.02});
 function semanticScores(vector, labels){return labels.map(v=>cosine(vector,v));}
 // Raw topical overlap only: not a calibrated intent confidence.
+// Corrections are routing decisions, not factual memory entries. Exact
+// normalized contextual query only; never transfer permission to tools.
+function correctionKey(query,history){
+    return textHash(buildRetrievalQuery(query,history).normalize('NFC').trim().toLocaleLowerCase('vi'));
+}
+async function getRouteCorrection(query,history=[]){
+    const key=correctionKey(query,history);
+    let choice=null;
+    try{
+        const journal=await readMemoryFile("memory/change_history.jsonl");
+        for(const line of journal.split('\n')){
+            try{
+                const e=JSON.parse(line);
+                if(e.source_type==='user_correction'&&e.action==='route_correction'&&e.query_hash===key&&['memory','chat'].includes(e.route))choice=e.route;
+            }catch{}
+        }
+    }catch{}
+    return choice;
+}
+let correctionQueue=Promise.resolve();
+function saveRouteCorrection(query,history,route){
+    if(!['memory','chat'].includes(route))throw Error('Invalid route correction');
+    const event={at:new Date().toISOString(),action:'route_correction',source_type:'user_correction',query_hash:correctionKey(query,history),route};
+    const job=correctionQueue.then(()=>appendToFile("memory/change_history.jsonl",JSON.stringify(event)+'\n'));
+    correctionQueue=job.catch(()=>{});
+    return job;
+}
 async function memoryOverlap(query, history=[], fixtureEntries=null){
     const entries=fixtureEntries===null?await loadMemoryEntries():fixtureEntries;
     if(!entries.length)return {best:null,high:false};
@@ -1494,6 +1521,8 @@ return {
 speechMemory,
 semanticMemoryRoute,
 memoryOverlap,
+getRouteCorrection,
+saveRouteCorrection,
 semanticEvidenceCheck,
 parseEntries,
 parseApproval,
