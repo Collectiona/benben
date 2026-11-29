@@ -23,6 +23,7 @@ set "TRANSFORMERS_OFFLINE=0"
 set "JARVIS_VOICE_OFFLINE=0"
 ".venv\Scripts\python.exe" -c "from faster_whisper.utils import download_model; download_model('large-v3-turbo')" || goto fail
 ".venv\Scripts\python.exe" -c "from vieneu import Vieneu; Vieneu(backend='onnx')" || goto fail
+".venv\Scripts\python.exe" voice\cuda_runtime.py || goto fail
 echo [SETUP] Ready. Start using START_JARVIS_VOICE.bat.
 pause
 exit /b 0
