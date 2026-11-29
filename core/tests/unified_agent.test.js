@@ -169,3 +169,31 @@ test('memory tool is optional and its result is grounded with conversation conte
   assert.ok(calls[1].messages.some(m=>m.role==='tool'&&m.content.includes('User likes tea')));
   assert.equal(calls[1].opts.tools,undefined);
 });
+
+test('style anchor is last in system prompt for both channels; history remains intact',async()=>{
+  const {makePrompt}=require('../tool_agent');
+  for (const voice of [false,true]) {
+    const prompt=makePrompt({voice},[{text:'A stored fact'}]);
+    assert.ok(prompt.indexOf('A stored fact')<prompt.indexOf('Ví dụ về cách diễn đạt'));
+    assert.match(prompt,/cậu chủ mệt không\?$/);
+  }
+  const history=[{role:'user',content:'Explain caching'},{role:'assistant',content:'**Cache** stores data.'}];
+  const calls=[];const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),chat:async(messages,opts)=>{calls.push({messages,opts});return say('Tôi đây, cậu chủ.');}};
+  assert.equal(await runToolAgent('Chào ông',history,ctx),'Tôi đây, cậu chủ.');
+  assert.deepEqual(calls[0].messages.slice(1,-1),history);
+  assert.equal(calls.length,1);
+});
+test('relevant memory evidence reaches initial model request without tool call or extra inference',async()=>{
+  const calls=[];let peeks=0;
+  const ctx={checkAbort:s=>s?.throwIfAborted(),peekMemory:async()=>{peeks++;return [{text:'Project Atlas uses SQLite',file:'projects.md',line:2}];},chat:async(messages,opts)=>{calls.push({messages,opts});return say('Atlas sử dụng SQLite.');}};
+  assert.equal(await runToolAgent('Dự án Atlas dùng gì?',[],ctx),'Atlas sử dụng SQLite.');
+  assert.equal(peeks,1);assert.equal(calls.length,1);assert.match(calls[0].messages[0].content,/Project Atlas uses SQLite/);
+});
+test('style diagnostics flag drift but preserve quoted pronouns and bilingual replies',()=>{
+  const {styleWarnings}=require('../tool_agent');
+  assert.ok(styleWarnings('Chào ông','Mình đây.',true).includes('possible_pronoun_drift'));
+  assert.ok(styleWarnings('Nói chuyện khác đi','What would you like to discuss?',true).includes('possible_language_drift'));
+  assert.ok(styleWarnings('Giải thích','**Cache**',true).includes('spoken_markdown'));
+  assert.deepEqual(styleWarnings('Trích lời','Cô ấy nói “Mình ổn.”',true),[]);
+  assert.deepEqual(styleWarnings('What is cache?','It stores frequently accessed data.',true),[]);
+});
