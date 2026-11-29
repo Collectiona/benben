@@ -473,6 +473,8 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     const ctx = {
         chat, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
+        wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
+        retrievalQuery: buildRetrievalQuery,
         getTime: () => executeLocalTool("get_time"),
         peekMemory: query => memory.peekMemory(query),
         recallMemory: async ({query}) => {
