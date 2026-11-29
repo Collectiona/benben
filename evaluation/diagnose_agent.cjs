@@ -92,20 +92,12 @@ function abort(){return AbortSignal.timeout(60000);}
    });
  }
  await check('B','tool_selection',async()=>{
-   // Real model, production prompt/schema, no retrieval, no execution.
-   const ctx={voice:true,getTime:()=>({}),recallMemory:()=>[],clarifySpeech:()=>{}};
-   const registry=createRegistry(ctx);
-   const details=[],failures=[];
-   for(const c of cases){
-     const r=await adapter.chat([{role:'system',content:makePrompt(ctx)},{role:'user',content:c.q}],{tools:registry.tools,temperature:0.45,signal:abort()});
-     const calls=r.tool_calls||[];
-     const recall=Array.isArray(calls)&&calls.length===1&&registry.resolve(calls[0])?.name==='recall_memory';
-     const ok=c.memory?recall:Array.isArray(calls)&&calls.length===0;
-     details.push(c.id+'='+ (ok?'PASS':'FAIL')+' tools='+JSON.stringify(Array.isArray(calls)?calls.map(x=>x.function?.name):'invalid'));
-     if(!ok)failures.push(c.id);
-   }
-   assert.equal(failures.length,0,details.join('; '));
-   return details.join('; ');
+   // Production route and real model; deterministic clock executor stub.
+   let clock=0;const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),wantsTime:true,getTime:()=>{clock++;return {time:'CLOCK-482',timezone:'TEST'};},chat:(messages,opts)=>adapter.chat(messages,{...opts,signal:abort()})};
+   const answer=await runToolAgent('Bây giờ là mấy giờ?',[],ctx);
+   assert.equal(clock,1,'Model did not call clock tool exactly once');
+   assert.match(answer,/CLOCK-482/);
+   return 'actual route and model; mock clock executor; result verified';
  });
  await check('C','model_baseline',async()=>{
    const ask=async q=>(await adapter.chat([{role:'system',content:'Bạn là trợ lý. Trả lời câu hỏi.'},{role:'user',content:q}],{signal:abort()})).content||'';
@@ -123,19 +115,19 @@ function abort(){return AbortSignal.timeout(60000);}
    const captured=[];let recall=0;
    const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),peekMemory:async()=>[fixture],
      recallMemory:async()=>{recall++;return [fixture];},
-     chat:async(messages,opts)=>{
-       captured.push({messages,opts});
-       return captured.length===1?{tool_calls:[call('recall_memory',{query:'Atlas'})]}:{content:'SQLITE-482'};
-     }};
+     chat:async(messages,opts)=>{captured.push({messages,opts});return {content:'SQLITE-482'};}};
    const history=[{role:'user',content:'Prior topic'},{role:'assistant',content:'Prior answer'}];
    const answer=await runToolAgent('What database does Atlas use?',history,ctx);
-   assert.equal(answer,'SQLITE-482');assert.equal(recall,1);assert.equal(captured.length,2);
+   assert.equal(answer,'SQLITE-482');assert.equal(recall,0);assert.equal(captured.length,1);
    assert.ok(captured[0].messages[0].content.includes(fixture.text));
    assert.deepEqual(captured[0].messages.slice(1,-1),history);
-   assert.equal(captured[1].messages.at(-1).role,'tool');
-   assert.ok(captured[1].messages.at(-1).content.includes(fixture.text));
-   assert.equal(captured[1].opts.tools,undefined);
-   return 'actual Agent Core; fake model callback only; initial + recall injection and history verified';
+   assert.equal(captured[0].opts.tools.length,0);
+   captured.length=0;ctx.peekMemory=async()=>[];ctx.memoryQuestion=()=>true;
+   await runToolAgent('What database did we choose?',history,ctx);
+   assert.equal(recall,1);assert.equal(captured.length,1);
+   assert.ok(captured[0].messages[0].content.includes(fixture.text));
+   assert.equal(captured[0].opts.tools.length,0);
+   return 'lexical and fallback recall injected before one inference; no tool schema; history verified';
  });
  await check('E','agent_core_live',async()=>{
    requireProjectFacts(project);
