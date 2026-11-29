@@ -544,15 +544,27 @@ async function semanticMemoryRoute(query, history=[], fixtureEntries=null){
         || (best!==null&&best>=semanticPolicy.evidenceMin&&scores[0]>=strongestOther);
     const kind=personal?'memory':scores[2]>scores[1]?'social':'chat';
     const reason=scores[3]>scores[4]+semanticPolicy.reasonMargin;
-    let hits=personal?ranked.filter(e=>e.score>=semanticPolicy.evidenceMin&&['user_statement','user_confirmed','tool_verified'].includes(e.source_type)):[];
+    const evidence=personal?await semanticEvidence(q,ranked,labels,reason):[];
+    return {kind,reason,evidence,best,scores,elapsedMs:Date.now()-started,policy:semanticPolicy};
+}
+async function semanticEvidence(queryVector,ranked,labels,reason){
+    let hits=ranked.filter(e=>e.score>=semanticPolicy.evidenceMin&&['user_statement','user_confirmed','tool_verified'].includes(e.source_type));
     if(reason&&hits.length){
-        // Compare the sentence's relation as well as query similarity. This
-        // heuristic is not entailment; validate with labelled real embeddings.
+        // Similarity to a relation description is not logical entailment.
         const vectors=await embedTexts(hits.map(e=>e.text),EMBED_QUERY_PREFIX);
         hits=hits.filter((e,i)=>cosine(vectors[i],labels[5])>cosine(vectors[i],labels[6])+semanticPolicy.reasonMargin);
     }
-    const evidence=boundedEvidence(hits.slice(0,CONFIG.retrieveTopK),1800).map(({file,line,text,source_type,score})=>({file,line,text,source_type,score}));
-    return {kind,reason,evidence,best, scores, elapsedMs:Date.now()-started,policy:semanticPolicy};
+    return boundedEvidence(hits.slice(0,CONFIG.retrieveTopK),1800).map(({file,line,text,source_type,score})=>({file,line,text,source_type,score}));
+}
+// Direct evidence-only diagnostic; calls exactly the same admission function.
+async function semanticEvidenceCheck(query,entries){
+    const labels=await labelVectors();
+    const [q]=await embedTexts([query],EMBED_QUERY_PREFIX);
+    const scores=semanticScores(q,labels);
+    const vectors=await embedTexts(entries.map(e=>e.text),EMBED_DOC_PREFIX);
+    const ranked=entries.map((e,i)=>({...e,score:cosine(q,vectors[i])})).sort((a,b)=>b.score-a.score);
+    const reason=scores[3]>scores[4]+semanticPolicy.reasonMargin;
+    return {reason,scores,ranked:ranked.map(({text,score,source_type})=>({text,score,source_type})),evidence:await semanticEvidence(q,ranked,labels,reason)};
 }
 
 // Cheap lexical conditioning from the existing source of truth. Cache only unchanged
@@ -1467,6 +1479,7 @@ async function memoryMaintenance(mode) {
 return {
 speechMemory,
 semanticMemoryRoute,
+semanticEvidenceCheck,
 parseEntries,
 parseApproval,
 isMemoryQuestion,
