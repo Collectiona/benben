@@ -192,9 +192,11 @@ async function executeAgent(input, history, ctx) {
         // can replay a request. Never infer correction from an unrelated turn.
         const last=history.at(-1),previous=history.at(-2);
         if(last?.role==='assistant'&&last.content===ROUTE_CLARIFY&&previous?.role==='user'){
-            const choice=command.trim();
-            if(choice==='1'||choice==='2'){
-                forced=choice==='1'?'memory':'chat';
+            // Exact explicit answer labels, not a new intent classifier.
+            const choice=command.trim().toLocaleLowerCase('vi');
+            const choices={'1':'memory','một':'memory','thông tin riêng':'memory','2':'chat','hai':'chat','kiến thức chung':'chat'};
+            if(Object.hasOwn(choices,choice)){
+                forced=choices[choice];
                 command=currentCommand(previous.content,ctx.voice===true);
                 history=history.slice(0,-2);
                 ctx.checkAbort(ctx.signal);
