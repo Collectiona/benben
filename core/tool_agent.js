@@ -142,6 +142,21 @@ async function executeAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
+    // Explicit observation routes are read-only, schema-validated and registered
+    // by plugins. Do not put their schemas in unrelated model requests.
+    const observation=!prohibitedIntent(command)?registry.matchObservation?.(command):null;
+    if(observation){
+        try {
+            const result=await observation.execute(observation.args);
+            ctx.checkAbort(ctx.signal);
+            console.log('[OBSERVATION]',observation.name,Date.now()-began+'ms');
+            return typeof result==='string'&&result.trim()?result:'Tôi chưa nhận được dữ liệu quan sát.';
+        } catch(error) {
+            ctx.checkAbort(ctx.signal);
+            console.warn('[OBSERVATION ERROR]',observation.name,error.code||error.name||'unknown');
+            return 'Tôi chưa lấy được trạng thái hiện tại của máy tính.';
+        }
+    }
     let evidence=[];
     if (ctx.peekMemory && !recentSummary(command)) {
         try { evidence=await ctx.peekMemory(command); }
