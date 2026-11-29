@@ -41,7 +41,7 @@ test('enabled observation returns real executor data without inference, memory o
  const ctx={checkAbort:s=>s?.throwIfAborted(),observeDesktop:async scope=>{observations++;return fixture(scope);},peekMemory:async()=>{throw Error('unexpected memory');},chat:async()=>{throw Error('unexpected inference');}};
  assert.equal(createRegistry(ctx).tools.length,0);
  assert.match(await runToolAgent('Tôi đang dùng ứng dụng gì?',[],ctx),/test-app — Unseen document/);
- assert.match(await runToolAgent('Liệt kê các cửa sổ đang mở',[],ctx),/Unseen document/);
+ assert.match(await runToolAgent('Liệt kê các cửa sổ đang mở',[],ctx),/test-app/);
  assert.equal(observations,2);
  let inference=0;
  ctx.peekMemory=undefined;ctx.chat=async(_,opts)=>{inference++;assert.deepEqual(opts.tools,[]);return {content:'Tôi đây.'};};
@@ -52,4 +52,26 @@ test('enabled observation returns real executor data without inference, memory o
 test('failed observation does not fabricate desktop state or fallback to model',async()=>{
  const ctx={checkAbort(){},observeDesktop:async()=>{throw Error('access denied');},chat:async()=>{throw Error('unexpected inference');}};
  assert.match(await runToolAgent('Tôi đang dùng ứng dụng gì?',[],ctx),/chưa lấy được trạng thái/);
+});
+
+test('application presentation groups windows, excludes desktop shell and duplicate hosts, and preserves raw snapshot',()=>{
+ const rows=[
+   {...row,process:'brave',title:'Tab 1'},
+   {...row,process:'brave',title:'Tab 2'},
+   {...row,process:'explorer',title:'Program Manager'},
+   {...row,process:'explorer',title:'Documents'},
+   {...row,process:'SystemSettings',title:'Settings'},
+   {...row,process:'ApplicationFrameHost',title:'Settings'},
+   {...row,process:'Spotify',title:'Music'},
+   {...row,process:'new-app',title:'Unknown application'},
+   {...row,process:'other-app',title:'Another application'}
+ ];
+ const snapshot={scope:'windows',windows:rows,truncated:false};
+ const original=JSON.stringify(snapshot);
+ assert.deepEqual(observer.displayApps(rows),['brave','explorer','SystemSettings','Spotify','new-app','other-app']);
+ const spoken=observer.format(snapshot,{voice:true});
+ assert.match(spoken,/6 nhóm ứng dụng/);assert.match(spoken,/1 nhóm khác/);
+ assert.doesNotMatch(spoken,/Program Manager|ApplicationFrameHost|Tab 1/);
+ assert.doesNotMatch(observer.format(snapshot),/Program Manager|ApplicationFrameHost|Tab 1/);
+ assert.equal(JSON.stringify(snapshot),original);
 });
