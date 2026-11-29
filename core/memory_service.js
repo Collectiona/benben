@@ -446,30 +446,40 @@ function insufficientMemoryAnswer(query) {
 
 
 // Thuần: xếp hạng entry. Nếu queryVector null hoặc entry chưa có vector thì chỉ dùng từ khóa.
+// Evidence admission is conservative: a cosine score alone is not proof of
+// relevance. Lexical support is independent of the embedding rank.
 function rankEntries(query, entries, queryVector) {
     const seen = new Set();
-    return entries
-        .map(entry => {
-            const keyword = keywordScore(query, entry.text);
-            const semantic = queryVector && entry.vector ? cosine(queryVector, entry.vector) : 0;
-
-            return {
-                ...entry,
-                semantic,
-                keyword,
-                hit: semantic >= CONFIG.retrieveSemanticMin || keyword >= CONFIG.retrieveKeywordMin,
-                rank: semantic * 0.65 + keyword * 0.35 + (semantic >= CONFIG.retrieveSemanticMin && keyword >= CONFIG.retrieveKeywordMin ? 0.05 : 0)
-            };
-        })
-        .filter(entry => entry.hit)
-        .sort((a, b) => b.rank - a.rank)
-        .filter(entry => {
-            const key = normalizeText(entry.text);
-            if (seen.has(key)) return false;
+    const words = value=>String(value).normalize('NFC').toLocaleLowerCase('vi').match(/[\p{L}\p{N}]+/gu)||[];
+    const q = words(query);
+    const phrases = new Set(q.slice(1).map((word,i)=>q[i]+' '+word));
+    const scored=entries.map(entry => {
+        const keyword = keywordScore(query, entry.text);
+        const semantic = queryVector && entry.vector ? cosine(queryVector, entry.vector) : 0;
+        const doc = words(entry.text);
+        const phraseMatch=doc.slice(1).some((word,i)=>phrases.has(doc[i]+' '+word));
+        const strongLexical=keyword>=CONFIG.retrieveKeywordMin;
+        const supportedPhrase=keyword>=CONFIG.retrievePhraseMin && phraseMatch;
+        const lexicalSupport=strongLexical||supportedPhrase;
+        // In the present small personal corpus, prefer abstention over a
+        // semantic-only false match. Revisit with a labelled multilingual set.
+        const hit=lexicalSupport;
+        const rank=queryVector ? keyword*0.55+semantic*0.45 : keyword;
+        return {...entry,semantic,keyword,phraseMatch,hit,rank};
+    });
+    if(process.env.JARVIS_DEBUG==='1'){
+        const top=[...scored].sort((a,b)=>b.semantic-a.semantic)[0];
+        console.log('[MEMORY RANK]',JSON.stringify({candidates:scored.length,admitted:scored.filter(e=>e.hit).length,topRawSemantic:queryVector?top?.semantic??null:null,topRawSemanticKeyword:queryVector?top?.keyword??null:null,maxKeyword:scored.length?Math.max(...scored.map(e=>e.keyword)):null}));
+    }
+    return scored.filter(entry=>entry.hit)
+        .sort((a,b)=>b.rank-a.rank)
+        .filter(entry=>{
+            const key=normalizeText(entry.text);
+            if(seen.has(key))return false;
             seen.add(key);
             return true;
         })
-        .slice(0, CONFIG.retrieveTopK);
+        .slice(0,CONFIG.retrieveTopK);
 }
 
 // Cheap lexical conditioning from the existing source of truth. Cache only unchanged
@@ -501,7 +511,7 @@ async function peekMemory(query) {
     const selected=boundedEvidence(ranked,1800);
     if (process.env.JARVIS_DEBUG === '1') {
         console.log('[MEMORY STORE]',JSON.stringify({mode:'lexical',filesRead,filesExpected:MEMORY_FILES.length,entries:entries.length}));
-        console.log('[MEMORY QUERY]',JSON.stringify({mode:'lexical',queryHash:textHash(query),hits:ranked.length,selected:selected.length,topKeyword:ranked[0]?.keyword??null,threshold:CONFIG.retrieveKeywordMin}));
+        console.log('[MEMORY QUERY]',JSON.stringify({mode:'lexical',queryHash:textHash(query),hits:ranked.length,selected:selected.length,topKeyword:ranked[0]?.keyword??null,threshold:CONFIG.retrieveKeywordMin,phraseMin:CONFIG.retrievePhraseMin}));
     }
     return selected.map(({file,line,text})=>({file,line,text}));
 }
@@ -529,7 +539,7 @@ async function searchMemory(query) {
     const hits = rankEntries(query, vectorEntries, queryVector);
 
     console.log(`[Memory Retrieval] Tìm thấy ${hits.length} mục liên quan.`);
-    if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY QUERY]',JSON.stringify({mode:'semantic',queryHash:textHash(query),hits:hits.length,embeddingUsed:!!queryVector,topSemantic:hits[0]?.semantic??null,topKeyword:hits[0]?.keyword??null,threshold:CONFIG.retrieveSemanticMin}));
+    if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY QUERY]',JSON.stringify({mode:'semantic',queryHash:textHash(query),hits:hits.length,embeddingUsed:!!queryVector,topSemantic:hits[0]?.semantic??null,topKeyword:hits[0]?.keyword??null,threshold:CONFIG.retrieveSemanticMin,admission:'lexical_supported',phraseMin:CONFIG.retrievePhraseMin}));
 
     return hits;
 }
