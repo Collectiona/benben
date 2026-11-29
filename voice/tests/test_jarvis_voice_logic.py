@@ -57,6 +57,14 @@ class VoiceLogicTests(unittest.TestCase):
         text = 'Tôi đang hỏi Ben một câu'
         self.assertEqual(jv.wake_strip(text), (False, text))
 
+    def test_stop_preserves_followup(self):
+        self.assertEqual(jv.split_stop('Dừng, cái thứ 2 quan trọng thế nào?'), (True, 'cái thứ 2 quan trọng thế nào'))
+        self.assertEqual(jv.split_stop('Dừng lại'), (True, ''))
+        self.assertEqual(jv.split_stop('Dừng máy tính bằng cách nào?'), (False, 'Dừng máy tính bằng cách nào?'))
+
+    def test_unpunctuated_trailing_wake(self):
+        self.assertEqual(jv.wake_strip('Xin chào Ben.'), (True, 'Xin chào'))
+
     def test_trailing_vocative_wakes(self):
         self.assertEqual(jv.wake_strip('Xin chào, Ben.'), (True, 'Xin chào'))
 
