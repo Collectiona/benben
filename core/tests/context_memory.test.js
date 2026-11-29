@@ -40,3 +40,11 @@ test('lexical conditioning uses source files, refreshes edits, and never calls e
    fs.unlinkSync(p);assert.deepEqual(await m.peekMemory('Polaris'),[]);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('retrieval rejects unsupported high cosine and admits phrase-supported lexical evidence',()=>{
+ const s=service('root',{keywordScore:(q,t)=>q.includes('dự án')&&t.includes('dự án')?1/3:0.25,cosine:()=>0.99});
+ const rows=[{text:'dự án Polaris dùng SQLite',file:'projects.md',vector:[1,0]},{text:'phát triển ứng dụng Atlas',file:'projects.md',vector:[1,0]}];
+ assert.deepEqual(s.rankEntries('dự án dùng công nghệ gì',rows,null).map(x=>x.text),[rows[0].text]);
+ assert.deepEqual(s.rankEntries('dự án dùng công nghệ gì',rows,[1,0]).map(x=>x.text),[rows[0].text]);
+ assert.equal(s.rankEntries('ai dẫn dắt phát triển iPhone',rows,[1,0]).length,0);
+});
