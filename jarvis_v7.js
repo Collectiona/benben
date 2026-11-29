@@ -716,7 +716,9 @@ async function processInput(req, signal, history) {
         }
         : null;
 
+    if(process.env.JARVIS_DEBUG==='1') console.log('[TURN BEGIN]',JSON.stringify({id:req.id,voice:voiceMode}));
     const rawAnswer = await runAgent(input, history, voiceMode, onChunk, signal,!feedback?.record);
+    if(process.env.JARVIS_DEBUG==='1') console.log('[TURN END]',JSON.stringify({id:req.id}));
     throwIfAborted(signal);
     const answer = voiceMode ? compactVoiceAnswer(rawAnswer) : rawAnswer;
     if (!answer || !String(answer).trim()) {
@@ -783,7 +785,8 @@ module.exports = {
     compactVoiceAnswer,
     createThinkFilter,
     ModelOutputError,
-    answerFromMemory
+    answerFromMemory,
+    diagnosticMemory: {peek:query=>memory.peekMemory(query),search:query=>memory.searchMemory(query),loadCache:()=>memory.loadVectorCache()}
 };
 
 if (require.main === module) {
