@@ -63,11 +63,21 @@ def wake_strip(text):
     found = WAKE.match(text)
     if not found:
         suffix = re.search(r'[,，]\s*(?:ben|bên|bén)[.!?\s]*$', text, re.I)
+        if not suffix:
+            suffix = re.search(r'\s+ben[.!?]*\s*$', text, re.I)
         if suffix:
             return True, text[:suffix.start()].strip()
         return False, text
     cleaned = text[found.end():].strip(' \t,.:!?')
     return True, cleaned
+
+
+def split_stop(message):
+    text = message.strip()
+    match = re.match(r'^(?:dừng lại|dừng đi|dừng|ngừng|thôi|im đi|im)(?=\s*[,;:.!?]|$)', text, re.I)
+    if not match:
+        return False, text
+    return True, text[match.end():].strip(' \t,;:.!?')
 
 
 class Voice:
@@ -206,11 +216,13 @@ class Voice:
                     say('JARVIS: Tôi đang nghe.')
                     continue
                 message = cleaned if woke else utterance
-                if STOP_RE.match(message.strip()):
+                stopped, message = split_stop(message)
+                if stopped:
                     self.pipeline.interrupt()
                     self.last_wake = now
-                    say('JARVIS: Da dung.')
-                    continue
+                    if not message:
+                        say('JARVIS: Đã dừng.')
+                        continue
 
                 if ADAPTIVE_SPEECH:
                     corrected = self.speech_vocabulary.correct(message)
@@ -220,10 +232,6 @@ class Voice:
                 self.last_wake = now
                 busy = self.pipeline.busy()
                 if busy:
-                    if STOP_RE.match(message.strip()):
-                        self.pipeline.interrupt()
-                        say('JARVIS: Đã dừng.')
-                        continue
                     # Người dùng nói câu mới khi JARVIS đang trả lời: ngắt câu cũ, trả lời câu mới.
                     self.pipeline.interrupt()
                 try:
