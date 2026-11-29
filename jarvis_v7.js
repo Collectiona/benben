@@ -476,6 +476,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
         semanticMemoryRoute: process.env.JARVIS_SEMANTIC_MEMORY === '1' ? memory.semanticMemoryRoute : undefined,
+        routeRecovery: process.env.JARVIS_ROUTE_RECOVERY === '1' ? {overlap:memory.memoryOverlap,get:memory.getRouteCorrection,save:memory.saveRouteCorrection} : undefined,
         validateMemoryEvidence: validateRetrievalEvidence,
         insufficientMemoryAnswer,
         getTime: () => executeLocalTool("get_time"),
@@ -792,7 +793,7 @@ module.exports = {
     createThinkFilter,
     ModelOutputError,
     answerFromMemory,
-    diagnosticMemory: {peek:query=>memory.peekMemory(query),search:query=>memory.searchMemory(query),loadCache:()=>memory.loadVectorCache(),semanticRoute:memory.semanticMemoryRoute,semanticEvidence:memory.semanticEvidenceCheck}
+    diagnosticMemory: {peek:query=>memory.peekMemory(query),search:query=>memory.searchMemory(query),loadCache:()=>memory.loadVectorCache(),semanticRoute:memory.semanticMemoryRoute,semanticEvidence:memory.semanticEvidenceCheck,overlap:memory.memoryOverlap,getCorrection:memory.getRouteCorrection,saveCorrection:memory.saveRouteCorrection}
 };
 
 if (require.main === module) {
