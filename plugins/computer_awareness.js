@@ -122,6 +122,9 @@ function register({ctx,addObservation}) {
  // Explicit observation requests must not fall through to model guesses
  // when the Windows feature is disabled in the running Core.
  if(!reader&&process.platform!=='win32')return;
- addObservation({name:'desktop_windows',schema:SCHEMA,match,execute:async ({scope})=>reader?format(await reader(scope),{voice:ctx.voice===true}):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
+ addObservation({name:'desktop_windows',schema:SCHEMA,match,intents:[
+ {args:{scope:'foreground'},description:'Xác định ứng dụng hoặc cửa sổ đang được sử dụng ngay lúc này',examples:['Tôi đang dùng ứng dụng gì','Tôi đang dùng ứng dụng nào','Cửa sổ nào đang hoạt động','Hiện tại tôi đang ở ứng dụng nào','What app am I using']},
+ {args:{scope:'windows'},description:'Liệt kê ứng dụng hoặc cửa sổ đang mở trên máy tính hiện tại',examples:['Liệt kê các cửa sổ đang mở','Máy tính đang mở những ứng dụng nào','Cho tôi biết các ứng dụng đang mở','What windows are open']}
+ ],execute:async ({scope})=>reader?format(await reader(scope),{voice:ctx.voice===true}):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
 }
 module.exports=Object.assign(register,{match,observe,parseSnapshot,format,displayApps,SCHEMA});
