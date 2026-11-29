@@ -523,6 +523,7 @@ async function main() {
     console.log("       JARVIS LOCAL AGENT");
     console.log("[TOOL AGENT] unified-v1");
     console.log("[TOOL AGENT] Adaptive Speech:",adaptiveSpeech?"ON":"OFF");
+    console.log("[TOOL AGENT] Computer Awareness:",process.platform==="win32"&&process.env.JARVIS_COMPUTER_AWARENESS==="1"?"ON":"OFF");
     console.log("================================");
 
     try {
