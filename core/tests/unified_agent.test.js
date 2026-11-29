@@ -209,3 +209,31 @@ test('style diagnostics flag drift but preserve quoted pronouns and bilingual re
   assert.deepEqual(styleWarnings('Trích lời','Cô ấy nói “Mình ổn.”',true),[]);
   assert.deepEqual(styleWarnings('What is cache?','It stores frequently accessed data.',true),[]);
 });
+
+test('memory gate abstains without generation when a private question lacks admitted facts',async()=>{
+ for(let i=0;i<3;i++){
+  let model=0,recall=0;
+  const ctx={voice:true,checkAbort(){},memoryQuestion:()=>true,peekMemory:async()=>[],recallMemory:async()=>{recall++;return [];},chat:async()=>{model++;throw Error('unexpected generation');}};
+  assert.match(await runToolAgent('Dự án chưa biết dùng công nghệ gì?',[],ctx),/chưa tìm thấy/i);
+  assert.equal(model,0);assert.equal(recall,1);
+ }
+});
+test('memory gate rejects related facts that do not answer the requested relation',async()=>{
+ const {validateRetrievalEvidence}=require('../../jarvis_v7');
+ for(let i=0;i<3;i++){
+  let model=0,recall=0;
+  const fact={file:'projects.md',line:1,text:'Atlas sử dụng SQLite và Python, chạy local.'};
+  const ctx={checkAbort(){},memoryQuestion:()=>true,validateMemoryEvidence:validateRetrievalEvidence,peekMemory:async()=>[fact],recallMemory:async()=>{recall++;return [fact];},chat:async()=>{model++;throw Error('unexpected generation');}};
+  assert.match(await runToolAgent('Tại sao chúng ta chọn chạy local?',[],ctx),/chưa tìm thấy/i);
+  assert.equal(model,0);assert.equal(recall,1);
+ }
+});
+test('known private facts and ordinary knowledge still reach the model',async()=>{
+ for(let i=0;i<3;i++){
+  let model=0,recall=0;
+  const ctx={checkAbort(){},memoryQuestion:q=>q.includes('dự án'),peekMemory:async q=>q.includes('dự án')?[{file:'projects.md',text:'Atlas dùng SQLite.'}]:[],recallMemory:async()=>{recall++;return [];},chat:async(messages,opts)=>{model++;assert.deepEqual(opts.tools,[]);return say('Đáp án kiểm thử.');}};
+  assert.equal(await runToolAgent('Công nghệ của dự án là gì?',[],ctx),'Đáp án kiểm thử.');
+  assert.equal(await runToolAgent('Ai phát triển iPhone đầu tiên?',[],ctx),'Đáp án kiểm thử.');
+  assert.equal(model,2);assert.equal(recall,0);
+ }
+});
