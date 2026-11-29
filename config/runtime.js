@@ -15,7 +15,8 @@ return {
     embeddingBatchSize: 16,
     retrieveTopK: 5,
     retrieveSemanticMin: 0.55,   // cosine tối thiểu để coi là liên quan (cần tinh chỉnh khi test)
-    retrieveKeywordMin: 0.6,     // tỉ lệ từ khóa trùng tối thiểu
+    retrieveKeywordMin: 0.6,     // strong lexical overlap
+    retrievePhraseMin: 0.30,     // weaker overlap requires a shared adjacent phrase; provisional
     duplicateMin: 0.92,          // cosine >= ngưỡng này: coi là trùng
     updateMin: 0.80,             // cosine trong [updateMin, duplicateMin): có thể là bản cập nhật
     extractMinChars: 25,
