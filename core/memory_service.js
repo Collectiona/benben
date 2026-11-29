@@ -178,16 +178,19 @@ function parseEntries(file, content) {
 
 async function loadMemoryEntries() {
     const entries = [];
+    let filesRead = 0;
 
     for (const file of MEMORY_FILES) {
         try {
             const content = await readMemoryFile(`memory/${file}`);
             entries.push(...parseEntries(file, content));
+            filesRead++;
         } catch (error) {
             console.log(`[Memory] Không đọc được memory/${file}: ${error.message}`);
         }
     }
 
+    if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY STORE]', JSON.stringify({filesRead, filesExpected:MEMORY_FILES.length, entries:entries.length}));
     return entries;
 }
 
@@ -474,6 +477,7 @@ function rankEntries(query, entries, queryVector) {
 const lexicalFiles = new Map();
 async function peekMemory(query) {
     const entries = [];
+    let filesRead=0;
     for (const file of MEMORY_FILES) {
         const relative = 'memory/' + file;
         try {
@@ -487,19 +491,28 @@ async function peekMemory(query) {
                 lexicalFiles.set(file,cached);
             }
             entries.push(...cached.entries);
+            filesRead++;
         } catch {
             lexicalFiles.delete(file);
         }
     }
     // Same retrieval thresholds, deduplication and top-K as the main service.
-    return boundedEvidence(rankEntries(query, entries, null), 1800)
-        .map(({file,line,text})=>({file,line,text}));
+    const ranked=rankEntries(query, entries, null);
+    const selected=boundedEvidence(ranked,1800);
+    if (process.env.JARVIS_DEBUG === '1') {
+        console.log('[MEMORY STORE]',JSON.stringify({mode:'lexical',filesRead,filesExpected:MEMORY_FILES.length,entries:entries.length}));
+        console.log('[MEMORY QUERY]',JSON.stringify({mode:'lexical',queryHash:textHash(query),hits:ranked.length,selected:selected.length,topKeyword:ranked[0]?.keyword??null,threshold:CONFIG.retrieveKeywordMin}));
+    }
+    return selected.map(({file,line,text})=>({file,line,text}));
 }
 
 async function searchMemory(query) {
     const entries = await loadMemoryEntries();
 
-    if (entries.length === 0) return [];
+    if (entries.length === 0) {
+        if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY QUERY]',JSON.stringify({mode:'semantic',queryHash:textHash(query),hits:0,embeddingUsed:false,reason:'empty_store'}));
+        return [];
+    }
 
     let vectorEntries = entries;
     let queryVector = null;
@@ -516,6 +529,7 @@ async function searchMemory(query) {
     const hits = rankEntries(query, vectorEntries, queryVector);
 
     console.log(`[Memory Retrieval] Tìm thấy ${hits.length} mục liên quan.`);
+    if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY QUERY]',JSON.stringify({mode:'semantic',queryHash:textHash(query),hits:hits.length,embeddingUsed:!!queryVector,topSemantic:hits[0]?.semantic??null,topKeyword:hits[0]?.keyword??null,threshold:CONFIG.retrieveSemanticMin}));
 
     return hits;
 }
