@@ -96,7 +96,7 @@ class Bridge extends EventEmitter {
     }
     const m = /^@@JARVIS_(CHUNK|REPLY|DONE)@@ ?(.*)$/.exec(line);
     if (!m) {
-      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL)\]/.test(line)) {
+      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR)\]/.test(line)) {
         console.log(line);
       }
       return;
