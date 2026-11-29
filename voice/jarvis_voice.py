@@ -15,6 +15,9 @@ from voice_adapters import create_stt, create_tts, configure_offline
 
 _OFFLINE = configure_offline()
 
+from cuda_runtime import configure_cuda
+configure_cuda()
+
 import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
