@@ -27,6 +27,15 @@ test('follow-up answer receives contextual query and bounded evidence',async()=>
  let messages;const s=service('root',{chat:async m=>{messages=m;return {content:'ABC'}},cleanAnswer:s=>s});
  const a=await s.answerFromMemory('Còn mã?', [{file:'a.md',text:'Polaris code ABC'},{file:'b.md',text:'x'.repeat(9000)}],[{role:'user',content:'Polaris'}]);assert.match(messages.at(-1).content,/Polaris/);assert.match(a,/a\.md/);assert.doesNotMatch(a,/b\.md/);
 });
+test('memory voice uses shared persona and spoken style without a fixed answer length',async()=>{
+ let messages;const s=service('root',{chat:async m=>{messages=m;return {content:'Tôi sẽ xem xét.'}},cleanAnswer:x=>x,compactVoiceAnswer:x=>x});
+ const answer=await s.answerFromMemory('Cậu nghĩ sao?', [{file:'projects.md',line:2,text:'Atlas runs locally.'}], [], true);
+ assert.equal(answer,'Tôi sẽ xem xét.');
+ assert.match(messages[0].content,/trợ lý riêng của cậu chủ/);
+ assert.match(messages[1].content,/Câu trả lời được đọc thành tiếng; dùng câu văn tự nhiên/);
+ assert.doesNotMatch(messages[1].content,/1–3 câu|mặc định trả lời ngắn/);
+ assert.match(messages[1].content,/Chỉ trả lời bằng thông tin được chứng minh trực tiếp/);
+});
 
 test('lexical conditioning uses source files, refreshes edits, and never calls embedding',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-peek-'));fs.mkdirSync(path.join(root,'memory'));

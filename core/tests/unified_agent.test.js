@@ -171,19 +171,21 @@ test('memory fallback retrieves once before inference and preserves context',asy
   assert.deepEqual(calls[0].messages.slice(1,-1),history);
   assert.deepEqual(calls[0].opts.tools,[]);
 });
-test('factual and tool-selection prompts omit style examples while social voice preserves concise uncertainty',async()=>{
+test('conversation prompts share compact persona; voice uses spoken phrasing without a fixed length rule',async()=>{
   const {makePrompt}=require('../tool_agent');
   for (const voice of [false,true]) {
     const prompt=makePrompt({voice},[{text:'A stored fact'}]);
     assert.match(prompt,/A stored fact/);
-    assert.doesNotMatch(prompt,/Ví dụ về cách diễn đạt|Nói tự nhiên, ngắn gọn/);
-    assert.doesNotMatch(makePrompt({voice},[],'select'),/Ví dụ về cách diễn đạt|Nói tự nhiên, ngắn gọn/);
+    assert.match(prompt,/câu đơn giản thì đáp đơn giản/i);
+    assert.doesNotMatch(prompt,/Ví dụ về cách diễn đạt|1–3 câu|ngắn gọn/);
+    assert.doesNotMatch(makePrompt({voice},[],'select'),/Ben là trợ lý riêng|Ví dụ về cách diễn đạt/);
   }
   const history=[{role:'user',content:'Explain caching'},{role:'assistant',content:'**Cache** stores data.'}];
   const calls=[];const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),chat:async(messages,opts)=>{calls.push({messages,opts});return say('Tôi đây, cậu chủ.');}};
   assert.equal(await runToolAgent('Chào ông',history,ctx),'Tôi đây, cậu chủ.');
   assert.deepEqual(calls[0].messages.slice(1,-1),history);
-  assert.match(calls[0].messages[0].content,/kể cả khi không biết/);
+  assert.match(calls[0].messages[0].content,/Khi trả lời bằng giọng nói/);
+  assert.match(calls[0].messages[0].content,/không dùng Markdown/);
   assert.match(calls[0].messages[0].content,/Xưng tôi/);
   assert.deepEqual(calls[0].opts.tools,[]);
   assert.equal(calls.length,1);

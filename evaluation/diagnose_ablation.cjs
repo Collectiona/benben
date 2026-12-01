@@ -4,6 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const {createConfig}=require('../config/runtime');
 const {createLocalModelAdapter}=require('../adapters/local_model');
 const {makePrompt}=require('../core/tool_agent');
+const persona=require('../config/persona.json');
 const {createRegistry}=require('../core/tool_registry');
 const config=createConfig(path.resolve(__dirname,'..'));
 const adapter=createLocalModelAdapter(config);
@@ -16,41 +17,34 @@ const baseline='Bạn là trợ lý. Trả lời câu hỏi.';
 const source=fs.readFileSync(require.resolve('../core/tool_agent'),'utf8').replace(/\r\n?/g,'\n'); // JS template literals normalize source line endings.
 // Extract the exact existing literals, not an independently rewritten prompt.
 const selection=source.match(/^const SELECTION_PROMPT = ('(?:[^'\\]|\\.)*');$/m);
-const anchor=source.match(/^const STYLE_ANCHOR = (\x60[^\x60]*\x60);$/m);
-assert.ok(selection&&anchor,'Prompt source layout changed: inspect before running ablation');
+assert.ok(selection,'Prompt source layout changed: inspect before running ablation');
 const corePrompt=selection[1].slice(1,-1);
-const style=anchor[1].slice(1,-1);
-assert.ok(full.startsWith(corePrompt)&&full.endsWith(style),'Prompt extraction mismatch');
+const style=persona.instruction;
+assert.ok(full.startsWith(corePrompt)&&full.includes(style),'Prompt extraction mismatch');
 assert.ok(!/\\/.test(corePrompt+style),'Prompt literals contain escapes; extraction must be reviewed');
-const noAnchor=full.slice(0,-style.length);
 // Use the real prompt builder, and hold speech clarification off for the
 // factorial comparison. Otherwise F9 would vary two factors at once.
 const factorialCtx={...ctx,clarifySpeech:undefined};
-const voiceOnly=makePrompt(factorialCtx).slice(0,-style.length);
+const voiceOnly=makePrompt(factorialCtx);
+const chatOnly=makePrompt({...factorialCtx,voice:false});
+const noPersona=voiceOnly.replace('\n'+persona.instruction,'');
+const fullNoPersona=full.replace('\n'+style,'');
 const factorialTools=createRegistry(factorialCtx).tools;
 assert.ok(voiceOnly.startsWith(corePrompt)&&voiceOnly!==corePrompt,'Voice prompt extraction failed');
-if(process.env.JARVIS_ADAPTIVE_SPEECH==='1')console.log('[NOTE] F6/F9/F10 factorial tests disable speech clarification; F5/F7/F8 preserve configured setting.');
-const firstSentenceEnd=style.indexOf('; JARVIS là tên hệ thống.');
-assert.ok(firstSentenceEnd>=0,'Identity boundary changed');
-const identityEnd=firstSentenceEnd+'; JARVIS là tên hệ thống.'.length;
-const identity=style.slice(0,identityEnd);
-const exampleStart=style.indexOf('\nVí dụ về cách diễn đạt');
-assert.ok(exampleStart>identityEnd,'Example boundary changed');
-const styleRules=style.slice(identityEnd,exampleStart);
-const examples=style.slice(exampleStart);
+if(process.env.JARVIS_ADAPTIVE_SPEECH==='1')console.log('[NOTE] F6–F10 factorial variants disable speech clarification; F5 preserves the configured setting.');
 const allVariants=[
  {id:'F1',prompt:baseline,tools:[],hyp:'Baseline failure suggests knowledge or calibration limitation.'},
  {id:'F2',prompt:corePrompt,tools:[],hyp:'Regression versus F1 suggests selection/system instructions interfere even without tools.'},
- {id:'F3',prompt:baseline+'\n\n'+style,tools:[],hyp:'Regression versus F1 suggests Style Anchor or its examples interfere.'},
+ {id:'F3',prompt:baseline+'\n\n'+style,tools:[],hyp:'Regression versus F1 suggests configured persona wording interferes.'},
  {id:'F4',prompt:baseline,tools:registry.tools,hyp:'Regression versus F1 suggests tool schema/template exposure affects output; recall misses indicate selection difficulty.'},
  {id:'F5',prompt:full,tools:registry.tools,hyp:'Full production prompt/schema control.'},
- {id:'F6',prompt:voiceOnly,tools:factorialTools,hyp:'F6 vs F9 measures adding tools with voice rules; F6 vs F10 measures adding voice rules with tools.'},
- {id:'F7',prompt:noAnchor+identity,tools:registry.tools,hyp:'F7 vs F6 isolates identity sentence.'},
- {id:'F8',prompt:noAnchor+identity+examples,tools:registry.tools,hyp:'F8 vs F7 isolates examples; F5 vs F8 isolates remaining style rules.'},
- {id:'F9',prompt:voiceOnly,tools:[],hyp:'F9 vs F2 measures adding voice rules without tools.'},
+ {id:'F6',prompt:voiceOnly,tools:factorialTools,hyp:'F6 vs F9 measures adding tools with persona and voice guidance; F6 vs F10 measures adding persona and voice guidance with tools.'},
+ {id:'F7',prompt:noPersona,tools:registry.tools,hyp:'F7 vs F6 isolates the configured persona instruction.'},
+ {id:'F8',prompt:chatOnly,tools:registry.tools,hyp:'F8 vs F6 isolates voice-specific response guidance.'},
+ {id:'F9',prompt:voiceOnly,tools:[],hyp:'F9 vs F2 measures adding persona and voice guidance without tools.'},
  {id:'F10',prompt:corePrompt,tools:factorialTools,hyp:'F10 vs F2 measures adding tools without voice rules.'}
 ];
-assert.equal(noAnchor+identity+styleRules+examples,full);
+assert.equal(fullNoPersona+'\n'+style,full);
 const selected=process.argv.slice(2).map(x=>x.toUpperCase());
 assert.ok(selected.every(id=>allVariants.some(v=>v.id===id)),'Unknown test ID');
 const variants=selected.length?allVariants.filter(v=>selected.includes(v.id)):allVariants.filter(v=>['F2','F6','F9','F10'].includes(v.id));
