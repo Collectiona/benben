@@ -9,6 +9,20 @@ function createModelScheduler(adapter){
     const queue=[];
     let active=null,sequence=0;
 
+    function detachAbort(task){
+        if(task.externalSignal&&task.onAbort){
+            task.externalSignal.removeEventListener('abort',task.onAbort);
+            task.onAbort=null;
+        }
+    }
+    function settle(task,error,value){
+        if(task.settled)return false;
+        task.settled=true;
+        detachAbort(task);
+        if(error)task.reject(error);else task.resolve(value);
+        return true;
+    }
+
     function priorityOf(value){return Object.hasOwn(PRIORITY,value)?PRIORITY[value]:PRIORITY.interactive;}
     function combinedSignal(external,internal){
         if(!external)return internal.signal;
@@ -20,14 +34,14 @@ function createModelScheduler(adapter){
     }
     function run(method,args,externalSignal){
         const priorityName=context.getStore()||'interactive';
-        const task={method,args,externalSignal,priority:priorityOf(priorityName),sequence:sequence++,resolve:null,reject:null,cancelled:false};
+        const task={method,args,externalSignal,priority:priorityOf(priorityName),sequence:sequence++,resolve:null,reject:null,cancelled:false,settled:false};
         const promise=new Promise((resolve,reject)=>{task.resolve=resolve;task.reject=reject;});
-        if(externalSignal?.aborted){task.cancelled=true;task.reject(externalSignal.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));return promise;}
+        if(externalSignal?.aborted){task.cancelled=true;settle(task,externalSignal.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));return promise;}
         if(externalSignal){
             task.onAbort=()=>{
                 if(active===task){active.controller.abort(externalSignal.reason);return;}
                 const index=queue.indexOf(task);
-                if(index>=0){queue.splice(index,1);task.cancelled=true;task.reject(externalSignal.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));}
+                if(index>=0){queue.splice(index,1);task.cancelled=true;settle(task,externalSignal.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));}
             };
             externalSignal.addEventListener('abort',task.onAbort,{once:true});
         }
@@ -41,7 +55,11 @@ function createModelScheduler(adapter){
         if(active)return;
         while(queue.length){
             const task=queue.shift();
-            if(task.cancelled||task.externalSignal?.aborted)continue;
+            if(task.cancelled||task.externalSignal?.aborted){
+                task.cancelled=true;
+                settle(task,task.externalSignal?.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));
+                continue;
+            }
             active=task;task.controller=new AbortController();
             const signal=combinedSignal(task.externalSignal,task.controller);
             let operation;
@@ -58,14 +76,17 @@ function createModelScheduler(adapter){
                 }
             }catch(error){operation=Promise.reject(error);}
             const finish=(error,value)=>{
-                if(task.externalSignal&&task.onAbort)task.externalSignal.removeEventListener('abort',task.onAbort);
                 if(active===task)active=null;
-                if(error&&task.controller.signal.aborted&&!task.externalSignal?.aborted&&task.controller.signal.reason?.message===PREEMPT_REASON){
+                const preempted=error&&task.controller.signal.aborted&&!task.externalSignal?.aborted&&task.controller.signal.reason?.message===PREEMPT_REASON;
+                if(preempted&&!task.settled){
                     task.sequence=sequence++;
                     queue.push(task);
                     queue.sort((a,b)=>b.priority-a.priority||a.sequence-b.sequence);
-                }else if(error)task.reject(error);
-                else task.resolve(value);
+                }else if(task.externalSignal?.aborted){
+                    task.cancelled=true;
+                    settle(task,task.externalSignal.reason||Object.assign(new Error('Aborted'),{name:'AbortError'}));
+                }else if(error)settle(task,error);
+                else settle(task,null,value);
                 pump();
             };
             Promise.resolve(operation).then(value=>finish(null,value),error=>finish(error));

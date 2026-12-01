@@ -33,3 +33,42 @@ test('caller cancellation removes queued local model work before inference start
  const controller=new AbortController();const queued=scheduler.chat([{role:'user',content:'queued'}],{signal:controller.signal});controller.abort();
  await assert.rejects(queued);assert.deepEqual(started,['first']);release();await first;
 });
+
+test('caller cancellation settles a background task after it was preempted and requeued',async()=>{
+ let interactiveStarted,releaseInteractive;const started=new Promise(resolve=>{interactiveStarted=resolve;});
+ const gate=new Promise(resolve=>{releaseInteractive=resolve;});const order=[];let backgroundAttempts=0;
+ const adapter={
+  chat:async(messages,{signal}={})=>{
+   const label=messages[0].content;order.push(label);
+   if(label==='background'&&backgroundAttempts++===0)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+   if(label==='interactive'){interactiveStarted();await gate;}
+   return {content:label};
+  },
+  chatStream:async()=>'',embedTexts:async()=>[]
+ };
+ const scheduler=createModelScheduler(adapter);const controller=new AbortController();
+ const background=scheduler.withPriority('background',()=>scheduler.chat([{role:'user',content:'background'}],{signal:controller.signal}));
+ await new Promise(resolve=>setImmediate(resolve));
+ const interactive=scheduler.chat([{role:'user',content:'interactive'}]);
+ await started;
+ assert.equal(scheduler.status().queued,1);
+ controller.abort(Object.assign(new Error('cancelled while requeued'),{name:'AbortError'}));
+ await assert.rejects(background,/cancelled while requeued/);
+ releaseInteractive();await interactive;
+ assert.deepEqual(order,['background','interactive']);
+ assert.deepEqual(scheduler.status(),{busy:false,queued:0,activePriority:null});
+});
+
+test('caller cancellation wins when an active adapter resolves after ignoring abort',async()=>{
+ let startedResolve,release;const started=new Promise(resolve=>{startedResolve=resolve;});
+ const gate=new Promise(resolve=>{release=resolve;});
+ const scheduler=createModelScheduler({
+  chat:async(_messages)=>{startedResolve();await gate;return {content:'late result'};},
+  chatStream:async()=>'',embedTexts:async()=>[]
+ });
+ const controller=new AbortController();
+ const result=scheduler.chat([{role:'user',content:'active'}],{signal:controller.signal});
+ await started;controller.abort(Object.assign(new Error('cancelled active'),{name:'AbortError'}));
+ release();await assert.rejects(result,/cancelled active/);
+ assert.deepEqual(scheduler.status(),{busy:false,queued:0,activePriority:null});
+});
