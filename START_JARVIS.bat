@@ -20,12 +20,13 @@ if errorlevel 1 (
     if errorlevel 1 (pause & exit /b 1)
 )
 
-echo [JARVIS] Checking Qwen3-4B...
+if not defined JARVIS_LLM_MODEL set "JARVIS_LLM_MODEL=qwen3-4b"
+echo [JARVIS] Checking %JARVIS_LLM_MODEL%...
 
-call lms ps | findstr /i "qwen3-4b" >nul
+call lms ps | findstr /i /l /c:"%JARVIS_LLM_MODEL%" >nul
 
 if errorlevel 1 (
-    call lms load qwen3-4b --context-length 8192 --parallel 4 --identifier qwen3-4b --yes
+    call lms load "%JARVIS_LLM_MODEL%" --context-length 8192 --parallel 1 --identifier "%JARVIS_LLM_MODEL%" --yes
     if errorlevel 1 (pause & exit /b 1)
 )
 

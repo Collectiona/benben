@@ -1,4 +1,13 @@
 "use strict";
+function normalizeMessages(messages) {
+    const system = messages.filter(m => m.role === "system");
+    const rest = messages.filter(m => m.role !== "system");
+
+    return system.length
+        ? [{ role: "system", content: system.map(m => m.content).join("\n\n") }, ...rest]
+        : rest;
+}
+
 function cleanAnswer(content) {
     if (typeof content !== "string") return "";
 
@@ -18,7 +27,7 @@ function createLocalModelAdapter(CONFIG, env = process.env) {
 async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
     const body = {
         model: CONFIG.model,
-        messages,
+        messages: normalizeMessages(messages),
         temperature,
         max_tokens: maxTokens,
         ...thinkingOptions
@@ -127,7 +136,7 @@ async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             model: CONFIG.model,
-            messages,
+            messages: normalizeMessages(messages),
             temperature: 0.2,
             max_tokens: maxTokens,
             stream: true,
