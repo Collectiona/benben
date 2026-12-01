@@ -35,7 +35,7 @@ public static class BenAppContainerSmoke {
     [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
     static Exception Last(string api){return new Win32Exception(Marshal.GetLastWin32Error(),api);}
 
-    public static int Run(string executable,string args,string cwd,IntPtr appSid,IntPtr environment,int timeoutMs,int memoryMb) {
+    public static int Run(string executable,string args,string cwd,IntPtr appSid,IntPtr environment,string desktopName,int timeoutMs,int memoryMb) {
         IntPtr size=IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref size);
         IntPtr attributes=Marshal.AllocHGlobal(size); IntPtr capsPtr=IntPtr.Zero,childPtr=IntPtr.Zero,job=IntPtr.Zero; bool attributesInitialized=false; ProcessInformation pi=new ProcessInformation();
         try {
@@ -46,7 +46,7 @@ public static class BenAppContainerSmoke {
             if(!UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,capsPtr,(IntPtr)Marshal.SizeOf(typeof(SecurityCapabilities)),IntPtr.Zero,IntPtr.Zero))throw Last("Set AppContainer security capabilities");
             childPtr=Marshal.AllocHGlobal(sizeof(int));Marshal.WriteInt32(childPtr,1);
             if(!UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,childPtr,(IntPtr)sizeof(int),IntPtr.Zero,IntPtr.Zero))throw Last("Set child process restriction");
-            StartupInfoEx startup=new StartupInfoEx();startup.StartupInfo.cb=(uint)Marshal.SizeOf(typeof(StartupInfoEx));startup.AttributeList=attributes;
+            StartupInfoEx startup=new StartupInfoEx();startup.StartupInfo.cb=(uint)Marshal.SizeOf(typeof(StartupInfoEx));startup.StartupInfo.desktop="WinSta0\\"+desktopName;startup.AttributeList=attributes;
             StringBuilder command=new StringBuilder("\""+executable+"\" "+args);
             if(!CreateProcess(executable,command,IntPtr.Zero,IntPtr.Zero,false,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,environment,cwd,ref startup,out pi)){int error=Marshal.GetLastWin32Error();throw new Win32Exception(error,"CreateProcess in AppContainer failed with Win32 "+error);}
             job=CreateJobObject(IntPtr.Zero,null);if(job==IntPtr.Zero)throw Last("CreateJobObject");
@@ -70,10 +70,17 @@ public static class BenAppContainerSmoke {
     }
     [DllImport("userenv.dll",CharSet=CharSet.Unicode)] public static extern int CreateAppContainerProfile(string name,string display,string description,IntPtr capabilities,uint count,out IntPtr sid);
     [DllImport("userenv.dll",CharSet=CharSet.Unicode)] public static extern int DeriveAppContainerSidFromAppContainerName(string name,out IntPtr sid);
-    [DllImport("userenv.dll",CharSet=CharSet.Unicode)] public static extern int GetAppContainerFolderPath(IntPtr sid,out IntPtr path);
+    [DllImport("userenv.dll",CharSet=CharSet.Unicode)] public static extern int GetAppContainerFolderPath(string sid,out IntPtr path);
     [DllImport("userenv.dll",CharSet=CharSet.Unicode)] public static extern int DeleteAppContainerProfile(string name);
+    [DllImport("advapi32.dll",SetLastError=true,CharSet=CharSet.Unicode)] static extern bool ConvertSidToStringSid(IntPtr sid,out IntPtr stringSid);
+    [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes { public int Length; public IntPtr Descriptor; public bool InheritHandle; }
+    [DllImport("advapi32.dll",SetLastError=true,CharSet=CharSet.Unicode)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl,uint revision,out IntPtr descriptor,IntPtr size);
+    [DllImport("user32.dll",SetLastError=true,CharSet=CharSet.Unicode,EntryPoint="CreateDesktopW")] static extern IntPtr CreateDesktop(string name,IntPtr device,IntPtr devmode,uint flags,uint desiredAccess,ref SecurityAttributes attributes);
+    [DllImport("user32.dll",SetLastError=true)] public static extern bool CloseDesktop(IntPtr desktop);
+    public static IntPtr CreatePrivateDesktop(IntPtr sid,out string name){IntPtr sidText=IntPtr.Zero,descriptor=IntPtr.Zero;try{if(!ConvertSidToStringSid(sid,out sidText))throw Last("ConvertSidToStringSid");string sidString=Marshal.PtrToStringUni(sidText);string sddl="D:P(A;;0x000F01FF;;;IU)(A;;0x000F01FF;;;"+sidString+")S:(ML;;NW;;;LW)";if(!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl,1,out descriptor,IntPtr.Zero))throw Last("ConvertStringSecurityDescriptorToSecurityDescriptor");name="BenAppContainerSmoke-"+Guid.NewGuid().ToString("N");SecurityAttributes attributes=new SecurityAttributes{Length=Marshal.SizeOf(typeof(SecurityAttributes)),Descriptor=descriptor,InheritHandle=false};IntPtr desktop=CreateDesktop(name,IntPtr.Zero,IntPtr.Zero,0,0x000F01FF,ref attributes);if(desktop==IntPtr.Zero)throw Last("CreateDesktop");return desktop;}finally{if(descriptor!=IntPtr.Zero)LocalFree(descriptor);if(sidText!=IntPtr.Zero)LocalFree(sidText);}}
     [DllImport("kernel32.dll")] public static extern IntPtr LocalFree(IntPtr memory);
-    public static string Folder(IntPtr sid){IntPtr p;int hr=GetAppContainerFolderPath(sid,out p);if(hr<0)Marshal.ThrowExceptionForHR(hr);try{return Marshal.PtrToStringUni(p);}finally{LocalFree(p);}}
+    [DllImport("ole32.dll")] static extern void CoTaskMemFree(IntPtr memory);
+    public static string Folder(IntPtr sid){IntPtr sidText=IntPtr.Zero,p=IntPtr.Zero;if(!ConvertSidToStringSid(sid,out sidText))throw Last("ConvertSidToStringSid");try{int hr=GetAppContainerFolderPath(Marshal.PtrToStringUni(sidText),out p);if(hr<0)Marshal.ThrowExceptionForHR(hr);return Marshal.PtrToStringUni(p);}finally{if(p!=IntPtr.Zero)CoTaskMemFree(p);if(sidText!=IntPtr.Zero)LocalFree(sidText);}}
 }
 '@
 Add-Type -TypeDefinition $native
@@ -83,6 +90,8 @@ $sid = [IntPtr]::Zero
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('ben-appcontainer-smoke-' + [guid]::NewGuid().ToString('N'))
 $listener = $null
 $profileCreated = $false
+$desktop = [IntPtr]::Zero
+$desktopName = $null
 try {
   [IO.Directory]::CreateDirectory($scratch) | Out-Null
   $hr = [BenAppContainerSmoke]::CreateAppContainerProfile($identity,'BEN isolated execution smoke','Temporary isolated execution test',[IntPtr]::Zero,0,[ref]$sid)
@@ -97,7 +106,18 @@ try {
   $outside = Join-Path $scratch 'outside-sentinel.txt'
   [IO.File]::WriteAllText($outside,'synthetic sentinel only')
   $result = Join-Path $work 'result.json'
-  $node=(Get-Command node -ErrorAction Stop).Source
+  $nodeSource=(Get-Command node -ErrorAction Stop).Source
+  # Place the runtime beneath the SID-authorized scratch directory so the
+  # AppContainer can load its image without granting access to the host tool dir.
+  $node=Join-Path $work 'node.exe'
+  Copy-Item -LiteralPath $nodeSource -Destination $node
+  $appContainerFolder=[BenAppContainerSmoke]::Folder($sid)
+  $appContainerTemp=Join-Path $appContainerFolder 'Temp'
+  [IO.Directory]::CreateDirectory($appContainerTemp) | Out-Null
+  $nodeDirectory=[IO.Path]::GetDirectoryName($node)
+  $driveDirectories=@{}
+  $driveDirectories[([IO.Path]::GetPathRoot($work).TrimEnd('\'))]=$work
+  $driveDirectories[([IO.Path]::GetPathRoot($nodeDirectory).TrimEnd('\'))]=$nodeDirectory
   $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
   $listener.Start();$port=([Net.IPEndPoint]$listener.LocalEndpoint).Port
   $probe = @'
@@ -110,22 +130,41 @@ server.on('error',finish);function finish(){try{fs.writeFileSync(result,JSON.str
 '@
   $scriptPath=Join-Path $work 'probe.cjs';[IO.File]::WriteAllText($scriptPath,$probe,[Text.UTF8Encoding]::new($false))
   $timeoutScript=Join-Path $work 'timeout.cjs';[IO.File]::WriteAllText($timeoutScript,'while(true){}',[Text.UTF8Encoding]::new($false))
-  $envText="PATH=$env:WINDIR\System32`0SYSTEMROOT=$env:WINDIR`0TEMP=$work`0TMP=$work`0WINDIR=$env:WINDIR`0`0"
-  $envBlock=[Runtime.InteropServices.Marshal]::StringToHGlobalUni($envText)
+  # CreateProcessW expects a UTF-16 block containing multiple NUL-delimited
+  # entries. StringToHGlobalUni stops at the first embedded NUL, silently
+  # truncating this allowlist and causing ERROR_ENVVAR_NOT_FOUND (203).
+  $driveEntries=@($driveDirectories.Keys | Sort-Object | ForEach-Object { "=$($_)=$($driveDirectories[$_])" })
+  $envEntries=[string[]]($driveEntries + @(
+    "LOCALAPPDATA=$appContainerFolder"
+    "PATH=$env:WINDIR\System32"
+    "SYSTEMROOT=$env:WINDIR"
+    "TEMP=$appContainerTemp"
+    "TMP=$appContainerTemp"
+    "WINDIR=$env:WINDIR"
+  ))
+  $envChars=[char[]](($envEntries -join [char]0)+[char]0+[char]0)
+  $envBlock=[Runtime.InteropServices.Marshal]::AllocHGlobal($envChars.Length*2)
+  [Runtime.InteropServices.Marshal]::Copy($envChars,0,$envBlock,$envChars.Length)
+  $desktop=[BenAppContainerSmoke]::CreatePrivateDesktop($sid,[ref]$desktopName)
+  $baselineExe=Join-Path $env:WINDIR 'System32\whoami.exe'
+  $baselineExit=[BenAppContainerSmoke]::Run($baselineExe,'',$work,$sid,$envBlock,$desktopName,10000,256)
+  if($baselineExit -ne 0){throw "System binary AppContainer baseline exited with $baselineExit"}
   $probeArgs='"'+$scriptPath+'" "'+$outside+'" "'+$result+'" '+$port
-  try{$exit=[BenAppContainerSmoke]::Run($node,$probeArgs,$work,$sid,$envBlock,15000,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
+  try{$exit=[BenAppContainerSmoke]::Run($node,$probeArgs,$work,$sid,$envBlock,$desktopName,15000,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
   if($exit -ne 0){throw "Node sandbox probe exited with $exit"}
   $report=ConvertFrom-Json ([IO.File]::ReadAllText($result))
   if($report.outsideRead -ne 'blocked' -or $report.loopback -ne 'blocked' -or $report.childProcess -ne 'blocked' -or $report.workspaceWrite -ne 'ok'){
     throw ('Sandbox boundary check failed: '+($report|ConvertTo-Json -Compress))
   }
 
-  $envBlock=[Runtime.InteropServices.Marshal]::StringToHGlobalUni($envText)
-  try{$timeoutExit=[BenAppContainerSmoke]::Run($node,"`"$timeoutScript`"",$work,$sid,$envBlock,1500,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
+  $envBlock=[Runtime.InteropServices.Marshal]::AllocHGlobal($envChars.Length*2)
+  [Runtime.InteropServices.Marshal]::Copy($envChars,0,$envBlock,$envChars.Length)
+  try{$timeoutExit=[BenAppContainerSmoke]::Run($node,"`"$timeoutScript`"",$work,$sid,$envBlock,$desktopName,1500,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
   if($timeoutExit -ne 124){throw "Sandbox wall-time cancellation failed: $timeoutExit"}
   [pscustomobject]@{pass=$true;runtime='Node.js';inheritedEnvironment='minimal allowlist';outsideFileBlocked=$true;loopbackBlocked=$true;childProcessBlocked=$true;workspaceWriteAllowed=$true;wallTimeoutKill=$true;memoryLimitMb=256;appContainer='Windows AppContainer'}|ConvertTo-Json -Compress
 } finally {
   if($listener){$listener.Stop()}
+  if($desktop -ne [IntPtr]::Zero){[BenAppContainerSmoke]::CloseDesktop($desktop)|Out-Null}
   if($sid -ne [IntPtr]::Zero){[BenAppContainerSmoke]::LocalFree($sid)|Out-Null}
   if($profileCreated){$deleteHr=[BenAppContainerSmoke]::DeleteAppContainerProfile($identity);if($deleteHr -lt 0){Write-Warning "Temporary AppContainer profile cleanup returned HRESULT $deleteHr"}}
   if(Test-Path -LiteralPath $scratch){
