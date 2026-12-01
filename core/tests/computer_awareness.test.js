@@ -19,6 +19,18 @@ test('snapshot parser validates scope, data bounds and foreground count',()=>{
  const result=observer.parseSnapshot(JSON.stringify({scope:'windows',windows:Array(31).fill(row)}),'windows');
  assert.equal(result.windows.length,30);assert.equal(result.truncated,true);
 });
+test('UI Automation observation is bounded, semantic and never injects input or reads edit values',async()=>{
+ for(const q of ['Cho tôi biết những nút và điều khiển nào đang hiển thị trong cửa sổ hiện tại','Những thành phần giao diện nào có thể tương tác','What controls are available in the active window'])assert.equal(observer.match(q)?.scope,'controls',q);
+ assert.equal(observer.match('Mở Notepad'),null);
+ const controls=[{type:'Button',name:'Synthetic Continue',automationId:'continue',patterns:['Invoke']},{type:'CheckBox',name:'Enable preview',automationId:'preview',patterns:['Toggle']}];
+ const snapshot={scope:'controls',windows:[{...row,controls}],truncated:false};let called=0;
+ const run=(exe,args,opts,cb)=>{called++;assert.match(exe,/powershell\.exe$/i);assert.equal(opts.shell,false);assert.equal(opts.windowsHide,true);assert.equal(opts.timeout,8000);assert.equal(opts.maxBuffer,128*1024);const script=Buffer.from(args.at(-1),'base64').toString('utf16le');assert.match(script,/UIAutomationClient/);assert.match(script,/IsOffscreen/);assert.doesNotMatch(script,/SendInput|SendKeys|SetForegroundWindow|ValuePattern/);cb(null,JSON.stringify(snapshot));};
+ assert.deepEqual(await observer.observe('controls',{platform:'win32',run}),snapshot);assert.equal(called,1);
+ assert.match(observer.format(snapshot),/Synthetic Continue/);assert.match(observer.format(snapshot),/Toggle/);
+ assert.doesNotMatch(observer.format(snapshot),/secret|document body/i);
+ assert.throws(()=>observer.parseSnapshot(JSON.stringify({scope:'controls',windows:[{...row,controls:[{type:'Edit',name:'Sensitive',automationId:'x',patterns:[]}]}]}),'controls'));
+ assert.throws(()=>observer.parseSnapshot(JSON.stringify({scope:'controls',windows:[{...row,controls:Array(61).fill(controls[0])}]}),'controls'));
+});
 test('Windows observer uses fixed command, bounded subprocess and fails closed',async()=>{
  let invoked=0;
  const run=(exe,args,opts,cb)=>{

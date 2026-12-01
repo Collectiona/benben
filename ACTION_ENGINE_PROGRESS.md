@@ -44,7 +44,7 @@
 
 Kiểm tra `git status` trước khi làm việc. Giữ nguyên `data/`; không rebase/reset nhánh checkpoint. Dùng các hash ở trên để quay lại lát cắt ổn định. Chạy hẹp regression theo thay đổi trước, rồi full `node --test core/tests/*.test.js` trước checkpoint tiếp theo.
 
-## Checkpoint tiếp theo — tác vụ web nền bền vững (đang chờ commit)
+## Checkpoint `894a3a4` — tác vụ web nền bền vững
 
 - Nhánh vẫn là `codex/ben-action-engine-20261202`; checkpoint trước `293b73a`. Qwen3-4B là baseline và model chính. Qwen3.5-9B tạm hoãn tối ưu theo chỉ đạo Owner.
 - Đã thêm hàng đợi web-read bền vững, một worker, trạng thái/tiến độ lưu atomic trong `%LOCALAPPDATA%\BEN\action_tasks` (có thể đổi thư mục qua `JARVIS_TASK_STATE_DIR`), phục hồi job đang chạy thành queued sau restart, hủy và xóa tường minh. Không truy cập Memory/history; chỉ GET/HEAD qua web tools đã đăng ký và read-only.
@@ -53,4 +53,19 @@ Kiểm tra `git status` trước khi làm việc. Giữ nguyên `data/`; không 
 - Live smoke với LM Studio/Qwen3-4B: pass; `chatDuringBackgroundMs=328`, job `completed`, 2 attempts (preempt/resume), 1 verified source; task còn nguyên sau restart. Smoke dùng project và state dir tạm rỗng, không mở dữ liệu người dùng.
 - PoC AppContainer ở `evaluation/appcontainer_sandbox_smoke.ps1` chưa đạt. PowerShell cô lập thoát `0xC0000142`; phép chạy Node sau đó không qua `CreateProcessW` với môi trường allowlist (Win32 203). Các assertion biên file/network/process chưa chạy; không có bằng chứng sandbox đạt và không kích hoạt code execution/tool creation. Cần sửa harness/launch environment hoặc kiểm thử phương án sandbox khác trước khi bật.
 - Multimodal vẫn chưa được xác minh live: model LM Studio có sẵn không khai báo capability `vision`; Qwen3-4B giữ làm baseline. Không tuyên bố hiểu ảnh/video.
-- `data/` vẫn không được đọc hoặc stage. Các thay đổi cho checkpoint này là task manager, UI cùng origin, protocol evidence hẹp, tests, live smoke và progress note.
+- `data/` vẫn không được đọc hoặc stage. Checkpoint `894a3a4` gồm task manager, UI cùng origin, protocol evidence hẹp, tests, live smoke và progress note.
+
+## Checkpoint tiếp theo — Computer Use semantic UIA và sandbox Windows
+
+- Tiếp tục trên `codex/ben-action-engine-20261202`, từ `0824787`. Qwen3-4B vẫn là model chính; không gọi/tối ưu 9B.
+- Đã mở rộng `plugins/computer_awareness.js` với scope UI Automation đọc-only cho các control ngữ nghĩa đang hiện trên foreground window. Chỉ đọc `ControlType`, `Name`, `AutomationId` và pattern hỗ trợ; không đọc `ValuePattern`, Edit, Document hoặc Text; không screenshot, focus, invoke, gửi chuột/phím hay chạy PowerShell do model cung cấp. Tree traversal giới hạn depth 5, 400 node, 60 control; subprocess timeout 8 giây. Vẫn opt-in qua `JARVIS_COMPUTER_AWARENESS=1`.
+- Kiểm thử Computer Awareness: 12/12 đạt; PowerShell parser của script sinh ra đạt; assembly UIAutomationClient và năm static pattern ID có mặt. Đây là logic/fixture/runtime API validation; chưa chạy UIA trên cửa sổ desktop live để tránh đọc UI người dùng. Chưa có computer action/mutation.
+- Full core regression: 139 tests, 138 pass, 0 fail, 1 skip (symlink permission unavailable).
+- Trạng thái host đọc được: Windows edition registry là Home Single Language, build 26200 / 25H2; `wsl --status` báo WSL chưa cài; Docker/Podman không hiện diện. `processmodel.dll` và ba export sandbox thử nghiệm có mặt, nhưng chỉ thấy symbol không chứng minh backend chạy. Host còn 10.7 GB RAM khả dụng / 23.7 GB tổng tại lần đo.
+- Windows Sandbox không được Microsoft hỗ trợ trên Home. WSL2/Podman là đường khả thi hơn: Podman chạy máy Linux WSL2, tài liệu yêu cầu quyền administrator để bật WSL và restart; tài liệu Podman Desktop nêu 6 GB RAM cho Podman Machine. RAM hiện khả dụng khiến chi phí cần đo lại khi Qwen/LM Studio và BEN cùng chạy. Chưa bật/cài gì.
+- DISM feature-state query chỉ đọc trả Error 740 dù qua runner có escalation; trạng thái riêng của `VirtualMachinePlatform` chưa xác minh được. Cần admin shell để đọc và bật nếu Owner phê duyệt.
+- Microsoft MXC có Node SDK và policy sandbox, nhưng source hiện gọi đây là public preview; trên Windows có Required telemetry trong release SDK, không phù hợp yêu cầu vận hành local. Source MXC báo BaseContainer build 26200 gặp `E_NOTIMPL` khi velocity keys chưa bật; AppContainer/BFS fallback cũng có giới hạn trên 25H2. Không tích hợp MXC hoặc bật feature flags.
+- **Code Execution và Tool Creation vẫn disabled**: không có sandbox đạt boundary test. Điều kiện tiếp tục: được phép chạy admin one-time enable cho WSL2 + restart host, sau đó cài Podman/khởi tạo machine giới hạn tài nguyên; chỉ bật runner sau khi test deny filesystem, network, process escape, env secrets, timeout/resource cap và cleanup đạt. Không có fallback chạy code trên host.
+- Tiếp theo: (1) khi WSL2/Podman có mặt, dựng một adapter sandbox chỉ đọc artifact từ scratch và trả stdout/stderr; chạy suite adversarial rồi live task mới nhiều bước; (2) xây pipeline tạo tool thành draft bất hoạt → validate → sandbox test → owner review → explicit enable; (3) test UIA live trên app synthetic không chứa dữ liệu người dùng, sau đó mới cân nhắc thao tác semantic có confirmation.
+- Tài liệu nguồn đã đối chiếu: [Windows Sandbox edition/VM isolation](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/), [Podman Windows/WSL2 prerequisites](https://podman-desktop.io/docs/installation/windows-install), [WSL memory/CPU controls](https://learn.microsoft.com/en-us/windows/wsl/wsl-config), [Windows UI Automation](https://learn.microsoft.com/en-us/%20windows/apps/dev-tools/winapp-cli/ui-automation), [Microsoft MXC source](https://github.com/microsoft/mxc), [CreateProcessInSandbox API](https://learn.microsoft.com/en-us/windows/win32/secauthz/createprocessinsandbox).
+- `data/` không được đọc, sửa, xóa hoặc stage. Không đổi Memory, Persona, MCP, Voice hoặc quyền hiện có.
