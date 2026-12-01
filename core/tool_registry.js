@@ -58,7 +58,7 @@ function createRegistry(ctx) {
             const entry=entries.get(call?.function?.name);
             if (!entry) return null;
             const args=parseArgs(call,entry.spec.function.parameters);
-            return args === null ? null : {name:entry.spec.function.name,args,execute:entry.execute,readOnly:entry.readOnly};
+            return args === null ? null : {name:entry.spec.function.name,args,execute:entry.execute,readOnly:entry.readOnly,category:entry.category};
         }
     };
 }

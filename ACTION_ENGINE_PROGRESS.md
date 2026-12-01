@@ -43,3 +43,14 @@
 ## Cách tiếp tục
 
 Kiểm tra `git status` trước khi làm việc. Giữ nguyên `data/`; không rebase/reset nhánh checkpoint. Dùng các hash ở trên để quay lại lát cắt ổn định. Chạy hẹp regression theo thay đổi trước, rồi full `node --test core/tests/*.test.js` trước checkpoint tiếp theo.
+
+## Checkpoint tiếp theo — tác vụ web nền bền vững (đang chờ commit)
+
+- Nhánh vẫn là `codex/ben-action-engine-20261202`; checkpoint trước `293b73a`. Qwen3-4B là baseline và model chính. Qwen3.5-9B tạm hoãn tối ưu theo chỉ đạo Owner.
+- Đã thêm hàng đợi web-read bền vững, một worker, trạng thái/tiến độ lưu atomic trong `%LOCALAPPDATA%\BEN\action_tasks` (có thể đổi thư mục qua `JARVIS_TASK_STATE_DIR`), phục hồi job đang chạy thành queued sau restart, hủy và xóa tường minh. Không truy cập Memory/history; chỉ GET/HEAD qua web tools đã đăng ký và read-only.
+- Chat ưu tiên inference: live smoke xác nhận chat xen vào job nền, job bị preempt rồi chạy tiếp; hoàn tất chỉ khi Core trả evidence từ web read tool với URL nguồn. API task từ chối sai Origin và ý định ngoài web-read. Giao diện tác vụ nền được phục vụ cùng origin.
+- Regression ngày 2026-12-02: `node --test core/tests/*.test.js` — 138 tests, 137 pass, 0 fail, 1 skip (Windows symlink permission unavailable).
+- Live smoke với LM Studio/Qwen3-4B: pass; `chatDuringBackgroundMs=328`, job `completed`, 2 attempts (preempt/resume), 1 verified source; task còn nguyên sau restart. Smoke dùng project và state dir tạm rỗng, không mở dữ liệu người dùng.
+- PoC AppContainer ở `evaluation/appcontainer_sandbox_smoke.ps1` chưa đạt: Windows tạo profile nhưng PowerShell cô lập thoát `0xC0000142` (DLL initialization failure) trước các assertion về biên. Không kích hoạt code execution/tool creation. Cần chẩn đoán host process tương thích hoặc kiểm thử một phương án sandbox khác trước khi bật.
+- Multimodal vẫn chưa được xác minh live: model LM Studio có sẵn không khai báo capability `vision`; Qwen3-4B giữ làm baseline. Không tuyên bố hiểu ảnh/video.
+- `data/` vẫn không được đọc hoặc stage. Các thay đổi cho checkpoint này là task manager, UI cùng origin, protocol evidence hẹp, tests, live smoke và progress note.

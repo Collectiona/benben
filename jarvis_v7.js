@@ -452,9 +452,15 @@ async function handleTaskCommand(command,voice,signal){
         read:file=>readBoundedText(safeProjectPath(file)),
         create:(name,text)=>createVerified(CONFIG.projectDir,name,text)});
 }
-async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined, allowClarification = true) {
+async function runAgent(userInput, history, voiceMode = false, onChunk = null, signal = undefined, allowClarification = true, background = false, onEvidence = null) {
     userInput = require("./core/tool_agent").currentCommand(userInput, voiceMode);
     throwIfAborted(signal);
+    if(background){
+        const agent=require('./core/tool_agent');
+        if(voiceMode||!agent.requestedWeb(userInput))throw Error('Background tasks are restricted to explicitly requested read-only web work.');
+        const ctx={chat,chatStream,onChunk:null,onEvidence,checkAbort:throwIfAborted,projectDir:CONFIG.projectDir,signal,voice:false,maxTokens:CONFIG.maxTokens,maxAgentSteps:CONFIG.maxAgentSteps,historyTokenBudget:CONFIG.historyTokenBudget,modelCapabilities:CONFIG.modelCapabilities,wantsFiles:false,wantsTime:false,memoryQuestion:()=>false,background:true};
+        return agent.runToolAgent(userInput,[],ctx);
+    }
     if (isTaskCommand(userInput)) return handleTaskCommand(userInput,voiceMode,signal);
     taskWorkflow.clear();
     if (/^(?:stop|dừng|dừng lại|ngừng|im đi)[.!?]*$/iu.test(userInput)) return "Đã dừng.";
@@ -598,7 +604,7 @@ function parseRequestLine(raw) {
     if (line.startsWith("@@REQ@@ ")) {
         try {
             const o = JSON.parse(line.slice(8));
-            return { id: o.id ? String(o.id) : null, text: String(o.text || "").trim(), voice: !!o.voice, stream: !!o.stream || !!o.voice };
+            return { id: o.id ? String(o.id) : null, text: String(o.text || "").trim(), voice: !!o.voice, stream: !!o.stream || !!o.voice, background:o.background===true };
         } catch {
             return { id: null, text: "", voice: false, error: "Yêu cầu không đúng định dạng JSON" };
         }
@@ -639,6 +645,10 @@ async function handleRequest(req, history) {
         emitDone(req, { status: "error", error: "Câu hỏi rỗng" });
         return;
     }
+    if(req.background&&(!req.id||req.voice||req.stream||!require('./core/tool_agent').requestedWeb(req.text))){
+        emitDone(req,{status:'error',error:'Background mode accepts only explicit, non-streaming read-only web requests.'});
+        return;
+    }
     if (req.id && cancelledIds.delete(req.id)) {
         emitDone(req, { status: "cancelled" });
         return;
@@ -665,6 +675,15 @@ async function handleRequest(req, history) {
 
 async function processInput(req, signal, history) {
     let input = req.text;
+    if(req.background){
+        const answer=await runAgent(input,[],false,null,signal,false,true,item=>{
+            if(process.env.JARVIS_PROTOCOL==='1')console.log('@@JARVIS_EVIDENCE@@ '+JSON.stringify({id:req.id,item}));
+        });
+        throwIfAborted(signal);
+        if(!String(answer||'').trim())throw new ModelOutputError('Background task produced no answer.');
+        jarvisReply(answer);
+        return;
+    }
     const voiceMode = req.voice;
     const feedback=adaptiveSpeech?speechFeedback.take(input,voiceMode):null;
     if(feedback?.reply){jarvisReply(feedback.reply);return;}

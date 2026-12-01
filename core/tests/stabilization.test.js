@@ -10,6 +10,18 @@ test('bridge carries stream intent through the local core protocol and cancels t
  assert.equal(b.cancel(job.id),true);await assert.rejects(job.promise,{code:'CANCELLED'});
  assert.match(writes[1],/^@@CANCEL@@ /);
 });
+test('bridge marks background web work and stores only bounded read evidence for it',async()=>{
+ const writes=[];const b=new Bridge();b.ready=true;b.child={stdin:{write:value=>writes.push(value)}};
+ const job=b.submit({text:'Search the web for an official article',priority:'background',background:true});
+ job.promise.catch(()=>{});
+ try{
+  assert.deepEqual(JSON.parse(writes[0].replace(/^@@REQ@@ /,'')),{id:job.id,text:'Search the web for an official article',voice:false,stream:false,background:true});
+  b.handleLine('@@JARVIS_EVIDENCE@@ '+JSON.stringify({id:job.id,item:{tool:'web_fetch',category:'web',readOnly:true,result:'verified source'}}));
+  b.handleLine('@@JARVIS_EVIDENCE@@ '+JSON.stringify({id:job.id,item:{tool:'write_file',category:'general',readOnly:false,result:'must not be emitted'}}));
+  assert.deepEqual(job.evidence,[{tool:'web_fetch',category:'web',readOnly:true,result:'verified source'}]);
+ }finally{b.cancel(job.id);}
+ await assert.rejects(job.promise,{code:'CANCELLED'});
+});
 test('interactive bridge request preempts the active turn and runs before queued work',async()=>{
  const writes=[];const b=new Bridge();b.ready=true;b.child={stdin:{write:value=>writes.push(value)}};
  const active=b.submit({text:'long synthetic task'});

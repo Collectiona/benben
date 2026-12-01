@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 const msg = $('messages'), form = $('form'), input = $('input'), send = $('send'), status = $('status');
 let activeRequest = null;
+const taskLink=document.createElement('a');taskLink.href='/tasks.html';taskLink.textContent='Tác vụ nền';taskLink.style.cssText='color:#6bc8e6;font-size:13px;margin-left:12px';document.querySelector('header').append(taskLink);
 
 function add(who, text, mine = false) {
   const box = document.createElement('div');

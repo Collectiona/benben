@@ -95,7 +95,7 @@ class Bridge extends EventEmitter {
       this.lastError = line;
       return;
     }
-    const m = /^@@JARVIS_(CHUNK|REPLY|DONE|NOTICE)@@ ?(.*)$/.exec(line);
+    const m = /^@@JARVIS_(CHUNK|REPLY|DONE|NOTICE|EVIDENCE)@@ ?(.*)$/.exec(line);
     if (!m) {
       if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK)\]/.test(line)) {
         console.log(line);
@@ -115,6 +115,14 @@ class Bridge extends EventEmitter {
     }
     const job = this.jobs.get(payload.id);
     if (!job) return; // yêu cầu đã hủy hoặc không rõ: bỏ qua
+    if (m[1] === "EVIDENCE") {
+      const item=payload.item;
+      if(job.background&&item&&item.category==='web'&&item.readOnly===true&&typeof item.tool==='string'&&item.result!==undefined&&job.evidence.length<5){
+        let size=0;try{size=JSON.stringify(item).length;}catch{}
+        if(size>0&&size<=12000)job.evidence.push(item);
+      }
+      return;
+    }
     if (job.sent) this.armTimer(job);
     if (m[1] === "CHUNK") {
       job.chunks.push(String(payload.text ?? ""));
@@ -149,7 +157,7 @@ class Bridge extends EventEmitter {
     }
   }
 
-  submit({ text, voice = false, stream = false, onChunk = null, priority = "normal", interrupt = false }) {
+  submit({ text, voice = false, stream = false, onChunk = null, priority = "normal", interrupt = false, background = false }) {
     let resolve;
     let reject;
     const promise = new Promise((res, rej) => {
@@ -161,10 +169,12 @@ class Bridge extends EventEmitter {
       text: String(text ?? "").replace(/[\r\n]+/g, " ").trim(),
       voice: !!voice,
       stream: !!stream || !!voice,
+      background: !!background,
       priority: Object.hasOwn(REQUEST_PRIORITY, priority) ? REQUEST_PRIORITY[priority] : REQUEST_PRIORITY.normal,
       onChunk,
       replies: [],
       chunks: [],
+      evidence: [],
       sent: false,
       timer: null,
       resolve,
@@ -221,7 +231,7 @@ class Bridge extends EventEmitter {
     this.inFlight = job;
     this.armTimer(job);
     try {
-      this.child.stdin.write("@@REQ@@ " + JSON.stringify({ id: job.id, text: job.text, voice: job.voice, stream: job.stream }) + "\n");
+      this.child.stdin.write("@@REQ@@ " + JSON.stringify({ id: job.id, text: job.text, voice: job.voice, stream: job.stream, ...(job.background?{background:true}:{}) }) + "\n");
     } catch (e) {
       this.jobs.delete(job.id);
       clearTimeout(job.timer);

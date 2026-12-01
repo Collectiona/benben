@@ -117,7 +117,7 @@ test('web capability is added and routed only for an explicit web action',()=>{
  assert.deepEqual(route.tools.map(t=>t.function.name),['web_search','web_fetch','browser_open','browser_follow_link']);
 });
 test('web agent composes search and fetch, then answers from verified tool results',async()=>{
- const seen=[];const accesses=[];const ctx={
+ const seen=[];const accesses=[];const evidence=[];const ctx={onEvidence:item=>evidence.push(item),
   checkAbort:s=>s?.throwIfAborted(),maxAgentSteps:3,
   webAccess:{search:async query=>{accesses.push(['search',query]);return {results:[{title:'Source',url:'https://example.test/fact'}]};},fetch:async url=>{accesses.push(['fetch',url]);return {url,title:'Source',text:'The verified value is 42.'};},snapshot:async()=>({}),followLink:async()=>({})},
   chat:async(messages,opts)=>{seen.push({messages,opts});return seen.length===1?tool('web_search',{query:'the verified value'}):seen.length===2?tool('web_fetch',{url:'https://example.test/fact'}):say('The source states 42.');}
@@ -127,6 +127,7 @@ test('web agent composes search and fetch, then answers from verified tool resul
  assert.deepEqual(seen[0].opts.tools.map(t=>t.function.name),['web_search','web_fetch','browser_open','browser_follow_link']);
  assert.ok(seen[1].messages.some(m=>m.role==='tool'&&m.content.includes('example.test/fact')));
  assert.ok(seen[2].messages.some(m=>m.role==='tool'&&m.content.includes('verified value is 42')));
+ assert.deepEqual(evidence.map(x=>({tool:x.tool,category:x.category,readOnly:x.readOnly})),[{tool:'web_search',category:'web',readOnly:true},{tool:'web_fetch',category:'web',readOnly:true}]);
 });
 test('clock uses actual local tool result and no second inference',async()=>{
   reset(tool('get_time',{}));assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);assert.equal(requests.length,1);
