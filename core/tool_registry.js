@@ -17,11 +17,12 @@ function parseArgs(call, schema) {
 function createRegistry(ctx) {
     const entries = new Map();
     const observations = new Map();
-    function add(spec, execute, {readOnly=false}={}) {
+    function add(spec, execute, {readOnly=false,category='general'}={}) {
         validateDefinition(spec, execute, readOnly);
+        if(typeof category!=='string'||!/^[a-z][a-z0-9_-]{0,31}$/.test(category))throw new Error('Invalid tool category');
         const name = spec.function.name;
         if (entries.has(name)) throw new Error('Duplicate tool '+name);
-        entries.set(name, {spec,execute,readOnly});
+        entries.set(name, {spec,execute,readOnly,category});
     }
     function addObservation({name,schema,match,execute,intents=[]}) {
         if(!/^[a-z][a-z0-9_]{0,63}$/.test(name)||typeof match!=='function'||typeof execute!=='function'||observations.has(name)) throw Error('Invalid observation registration');
@@ -33,10 +34,12 @@ function createRegistry(ctx) {
     loadPlugins({ctx, add, definition, addObservation});
     for (const t of ctx.extraMcpCapabilities || []) {
         if (t.readOnly !== true || entries.has(t.name)) continue;
-        add({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}},args=>t.execute(args,ctx.signal),{readOnly:true});
+        add({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}},args=>t.execute(args,ctx.signal),{readOnly:true,category:'mcp'});
     }
     return {
         observationIntents: [...observations.values()].map(({name,intents})=>({name,intents})),
+        toolsFor(categories=['general']) { const allowed=new Set(categories);return [...entries.values()].filter(e=>allowed.has(e.category)).map(e=>e.spec); },
+        readOnlyToolsFor(categories=['general']) { const allowed=new Set(categories);return [...entries.values()].filter(e=>e.readOnly&&allowed.has(e.category)).map(e=>e.spec); },
         resolveObservation(name,args) {
             const o=observations.get(name);
             return o&&validateValue(args,o.schema)?{name,args,execute:o.execute}:null;

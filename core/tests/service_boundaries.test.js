@@ -9,10 +9,11 @@ const {createConfig}=require('../../config/runtime');
 const {createMemoryService}=require('../memory_service');
 test('configuration preserves local defaults, accepts alternate model and bounds generic agent steps',()=>{
  const c=createConfig('root',{}); assert.equal(c.model,'qwen3-4b'); assert.equal(c.projectDir,'root');assert.equal(c.maxAgentSteps,3);
- assert.deepEqual(c.modelCapabilities,{protocol:'openai-chat-completions',toolCalling:true,streaming:true,contextWindowTokens:8192});assert.equal(c.chatTemplateKwargs.enable_thinking,undefined);assert.equal(c.historyTokenBudget,1800);
+ assert.deepEqual(c.modelCapabilities,{protocol:'openai-chat-completions',toolCalling:true,streaming:true,vision:false,contextWindowTokens:8192});assert.equal(c.chatTemplateKwargs.enable_thinking,undefined);assert.equal(c.historyTokenBudget,1800);
  assert.equal(createConfig('root',{JARVIS_LLM_MODEL:'alternate'}).model,'alternate');
  const alternate=createConfig('root',{JARVIS_LLM_MODEL:'other-family',JARVIS_LLM_CHAT_TEMPLATE_KWARGS:'{"thinking_mode":"off"}',JARVIS_LLM_CONTEXT_TOKENS:'4096',JARVIS_LLM_MAX_TOKENS:'9000',JARVIS_LLM_TOOL_CALLING:'0',JARVIS_LLM_STREAMING:'0'});
  assert.deepEqual(alternate.chatTemplateKwargs,{thinking_mode:'off'});assert.equal(alternate.maxTokens,3840);assert.equal(alternate.modelCapabilities.toolCalling,false);assert.equal(alternate.modelCapabilities.streaming,false);assert.equal(alternate.modelCapabilities.contextWindowTokens,4096);assert.ok(alternate.historyTokenBudget<=alternate.modelCapabilities.contextWindowTokens-alternate.maxTokens);
+ assert.equal(createConfig('root',{JARVIS_LLM_VISION:'1'}).modelCapabilities.vision,true);
  assert.throws(()=>createConfig('root',{JARVIS_LLM_CHAT_TEMPLATE_KWARGS:'[]'}),/JSON object/);
  assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'6'}).maxAgentSteps,6);
  assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'99'}).maxAgentSteps,8);

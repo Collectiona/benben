@@ -108,6 +108,26 @@ test('shared registry provides existing clock and file capability schemas only w
   assert.equal(reg.resolve(call('write_file',{path:'a.txt',content:'x'})).readOnly,false);
   assert.equal(reg.resolve(call('read_text_file',{path:'a.txt'})).readOnly,true);
 });
+test('web capability is added and routed only for an explicit web action',()=>{
+ const {requestedWeb,selectRoute}=require('../tool_agent');
+ assert.equal(requestedWeb('Tim kiem tren Internet ve tai lieu MDN'),true);
+ assert.equal(requestedWeb('Internet la gi?'),false);
+ const ordinary=createRegistry({});assert.equal(ordinary.tools.some(t=>t.function.name==='web_search'),false);
+ const ctx={wantsWeb:true};const webRegistry=createRegistry(ctx);const route=selectRoute('Tim kiem tren Internet ve tai lieu MDN',ctx,webRegistry,[]);
+ assert.deepEqual(route.tools.map(t=>t.function.name),['web_search','web_fetch','browser_open','browser_follow_link']);
+});
+test('web agent composes search and fetch, then answers from verified tool results',async()=>{
+ const seen=[];const accesses=[];const ctx={
+  checkAbort:s=>s?.throwIfAborted(),maxAgentSteps:3,
+  webAccess:{search:async query=>{accesses.push(['search',query]);return {results:[{title:'Source',url:'https://example.test/fact'}]};},fetch:async url=>{accesses.push(['fetch',url]);return {url,title:'Source',text:'The verified value is 42.'};},snapshot:async()=>({}),followLink:async()=>({})},
+  chat:async(messages,opts)=>{seen.push({messages,opts});return seen.length===1?tool('web_search',{query:'the verified value'}):seen.length===2?tool('web_fetch',{url:'https://example.test/fact'}):say('The source states 42.');}
+ };
+ assert.equal(await runToolAgent('Search the web for the value and verify it from the source.',[],ctx),'The source states 42.');
+ assert.deepEqual(accesses,[['search','the verified value'],['fetch','https://example.test/fact']]);
+ assert.deepEqual(seen[0].opts.tools.map(t=>t.function.name),['web_search','web_fetch','browser_open','browser_follow_link']);
+ assert.ok(seen[1].messages.some(m=>m.role==='tool'&&m.content.includes('example.test/fact')));
+ assert.ok(seen[2].messages.some(m=>m.role==='tool'&&m.content.includes('verified value is 42')));
+});
 test('clock uses actual local tool result and no second inference',async()=>{
   reset(tool('get_time',{}));assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);assert.equal(requests.length,1);
 });

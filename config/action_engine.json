@@ -1,0 +1,5 @@
+{
+  "webSearchTemplate": "https://html.duckduckgo.com/html/?q={query}",
+  "browserIdleMs": 30000,
+  "maxWebTextChars": 12000
+}

@@ -1,7 +1,10 @@
 {
   "dependencies": {
-    "@lmstudio/sdk": "2.1.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "3.25.76"
+    "playwright-core": "1.65.1",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2"
   }
 }
