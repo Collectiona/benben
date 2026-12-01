@@ -8,7 +8,7 @@
 - Checkpoint bảo toàn thay đổi source ban đầu: `1711ad3` (`Checkpoint existing BEN working changes`).
 - Checkpoint sửa scheduler: `2a4e460` (`Fix cancellation for preempted model tasks`).
 - Checkpoint adapter: `b8e3d1e` (`Align streaming options and gate image inputs`).
-- Các file chưa commit thuộc lát cắt Web/Browser và dependency security; chỉ commit sau khi kiểm tra lại diff/regression.
+- Checkpoint Web/Browser + dependency security: `2a94e5b` (`Add isolated read-only web and browser tools`).
 
 ## Đã triển khai và bằng chứng
 
@@ -17,7 +17,7 @@
 3. **Web Search / Fetch / Browser read-only**: plugin `web_access` chỉ được nạp vào tool list cho yêu cầu có hành động web rõ ràng. Tìm kiếm dùng template trong `config/action_engine.json` (có thể override bằng `JARVIS_WEB_SEARCH_TEMPLATE`). Fetch/browser dùng context Edge riêng, không đọc profile người dùng, không lưu cookie sau context; chỉ GET/HEAD, chặn download/WebSocket và từ chối đích nội bộ. Search, fetch, snapshot semantic và theo link GET có adapter.
 4. **Dependency security**: `@lmstudio/sdk` bị gỡ sau khi xác nhận không có import source; MCP SDK vẫn là đường MCP. Zod chuyển sang 4.6.7; npm override ghim `cross-spawn` 7.1.2. `npm install` cuối báo 0 vulnerability. Chạy `npm audit` riêng sau đó không kết nối được registry DNS nên không lấy được báo cáo audit mới.
 5. **Kiểm thử**:
-   - Core regression gần nhất: 130 pass, 0 fail, 1 skip (Windows không cấp quyền symlink cho test).
+   - Core regression sau checkpoint: 131 tests, 130 pass, 0 fail, 1 skip (Windows không cấp quyền symlink cho test).
    - Live Browser smoke với Edge 158: semantic snapshot và theo link trên fixture HTML cô lập, 834 ms; không truy cập Internet trong smoke này.
    - Live Web Search: truy vấn công khai trả 10 kết quả.
    - Live Web Fetch: trang MDN công khai trả đúng title và nội dung có “200”; output bị giới hạn 12.000 ký tự.
@@ -33,8 +33,8 @@
 
 ## Việc cần tiếp tục
 
-1. Chốt commit lát cắt Web/Browser + dependency security sau khi chạy full regression cuối.
-2. Thiết kế background task manager không chặn chat: job state append/checkpoint bền vững, queue ưu tiên, cancellation, restart recovery; chỉ tiếp tục bước read-only cho tới khi có semantics idempotency/approval rõ ràng.
+1. Mở rộng Agent Loop theo hướng task có trạng thái bền vững và tiếp tục được sau restart; hiện chỉ có queue hội thoại trong RAM, cùng workflow file cục bộ có preview/xác nhận nhưng chưa phục hồi sau restart.
+2. Ràng buộc phục hồi: khôi phục chỉ trạng thái đã xác minh; job có side effect phải yêu cầu xác nhận lại sau restart, không phát lại tự động.
 3. Tích hợp Browser interaction có xác nhận theo từng lớp side effect; giữ UIA semantic trước, không chiếm chuột/bàn phím vật lý.
 4. Chọn và kiểm chứng Windows sandbox cho Code Execution/tool creation; nếu không có isolation đáng tin cậy thì giữ capability disabled.
 5. Multimodal: xác nhận profile vision local hoạt động trước; sau đó thêm media manifest, video frame/time index và STT timestamps. Không coi frame sampling là hiểu video. Chỉ chấp nhận video understanding sau benchmark holdout có temporal, audio-grounded và event-timestamp scoring.
