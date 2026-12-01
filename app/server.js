@@ -9,6 +9,12 @@ const bridge = new Bridge();
 bridge.start();
 const voiceTurns=[];
 let voiceSeq=0;
+const notices=[];
+let noticeSeq=0;
+bridge.on('notice',notice=>{
+  notices.push({id:++noticeSeq,requestId:notice.id,text:notice.text});
+  if(notices.length>20)notices.shift();
+});
 function publishVoice(message,answer){
   voiceTurns.push({id:++voiceSeq,message,answer});
   if(voiceTurns.length>20)voiceTurns.shift();
@@ -65,6 +71,8 @@ function handleVoiceStream(req, res) {
       job = bridge.submit({
         text: parsed.message,
         voice: true,
+        priority: "interactive",
+        interrupt: true,
         onChunk: (text) => send({ type: "chunk", text }),
       });
     } catch (e) {
@@ -91,9 +99,30 @@ function handleVoiceStream(req, res) {
   });
 }
 
+function handleChatStream(req,res) {
+  readBody(req,res,(body)=>{
+    const parsed=parseMessage(body);
+    if(parsed.error)return json(res,400,{error:parsed.error});
+    res.writeHead(200,{"Content-Type":"application/x-ndjson; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+    const send=obj=>{if(!res.writableEnded&&!res.destroyed)res.write(JSON.stringify(obj)+"\n");};
+    let job;
+    try {job=bridge.submit({text:parsed.message,stream:true,priority:"interactive",interrupt:true,onChunk:text=>send({type:"chunk",text})});}
+    catch(error){send({type:"error",message:error.message});return res.end();}
+    let finished=false;
+    res.on("close",()=>{if(!finished)bridge.cancel(job.id);});
+    send({type:"start",id:job.id});
+    job.promise.then(answer=>{finished=true;send({type:"done",answer});res.end();})
+      .catch(error=>{finished=true;if(error.code!=="CANCELLED")send({type:"error",message:error.message});res.end();});
+  });
+}
+
 function handler(req, res) {
   const url = new URL(req.url, "http://localhost");
   if(req.method==="GET" && url.pathname==="/api/voice-turns") return json(res,200,{turns:voiceTurns});
+  if(req.method==="GET" && url.pathname==="/api/notices") {
+    const after=Math.max(0,Number(url.searchParams.get('after'))||0);
+    return json(res,200,{notices:notices.filter(notice=>notice.id>after)});
+  }
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, {
       adaptiveSpeech: process.env.JARVIS_ADAPTIVE_SPEECH === '1',
@@ -104,6 +133,7 @@ function handler(req, res) {
     });
   }
   if (req.method === "POST" && url.pathname === "/api/voice-stream") return handleVoiceStream(req, res);
+  if (req.method === "POST" && url.pathname === "/api/chat-stream") return handleChatStream(req,res);
   if (req.method === "POST" && url.pathname === "/api/chat") {
     return readBody(req, res, async (body) => {
       const parsed = parseMessage(body);

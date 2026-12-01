@@ -1,16 +1,59 @@
 'use strict';
 const {test,mock}=require('node:test');
 const assert=require('node:assert/strict');
-const {createLocalModelAdapter}=require('../../adapters/local_model');
+const {createLocalModelAdapter,normalizeResponse}=require('../../adapters/local_model');
 const {discoverMcpTools}=require('../mcp_gateway');
 const config={model:'alternate',chatUrl:'http://127.0.0.1:1234/v1/chat/completions',maxTokens:512,embeddingModel:'alternate-embed',embeddingsUrl:'http://127.0.0.1:1234/v1/embeddings',embeddingBatchSize:16};
-test('alternative compatible model omits Qwen thinking option',async()=>{
- const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{const b=JSON.parse(opts.body);assert.equal(b.model,'alternate');assert.equal(b.chat_template_kwargs,undefined);return {ok:true,json:async()=>({choices:[{message:{content:'ok'},finish_reason:'stop'}]})};});
- try{assert.equal((await createLocalModelAdapter(config,{JARVIS_LLM_THINKING_OPTION:'none'}).chat([])).content,'ok');}finally{fetch.mock.restore();}
+test('model family name does not implicitly select template options',async()=>{
+ const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{const b=JSON.parse(opts.body);assert.equal(b.model,'qwen3.5-9b');assert.equal(b.chat_template_kwargs,undefined);return {ok:true,json:async()=>({choices:[{message:{content:'ok'},finish_reason:'stop'}]})};});
+ try{assert.equal((await createLocalModelAdapter({...config,model:'qwen3.5-9b'}).chat([])).content,'ok');}finally{fetch.mock.restore();}
+});
+test('explicit template profile is forwarded without entering the core response contract',async()=>{
+ const profile={enable_thinking:false,custom_flag:'off'},requests=[];
+ const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{const body=JSON.parse(opts.body);requests.push(body);return body.stream?new Response(`data: ${JSON.stringify({choices:[{delta:{content:'visible'},finish_reason:'stop'}]})}\n\ndata: [DONE]\n\n`,{status:200}):new Response(JSON.stringify({model:'qwen3-4b',choices:[{message:{content:'answer',reasoning_content:'private'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});});
+ try{const adapter=createLocalModelAdapter({...config,model:'qwen3-4b',chatTemplateKwargs:profile});const message=await adapter.chat([]);assert.equal(message.content,'answer');assert.equal(message.hasReasoning,true);assert.equal(message.reasoning_content,undefined);await adapter.chatStream([]);assert.deepEqual(requests.map(x=>x.chat_template_kwargs),[profile,profile]);}finally{fetch.mock.restore();}
+});
+test('response normalization accepts object arguments, legacy function_call, text blocks and alternate stop_reason',()=>{
+ const normalized=normalizeResponse({model:'local-model',stop_reason:'tool_use',choices:[{message:{role:'assistant',content:[{type:'text',text:'part A'},{type:'image',data:'ignored'},{type:'text',text:' part B'}],function_call:{name:'lookup',arguments:{key:'x'}},reasoning:'private'}}]},{model:'fallback'});
+ assert.equal(normalized.content,'part A part B');assert.equal(normalized.finishReason,'tool_use');assert.equal(normalized.hasReasoning,true);assert.equal(normalized.reasoning,undefined);assert.equal(normalized.tool_calls.length,1);assert.equal(normalized.tool_calls[0].function.name,'lookup');assert.deepEqual(JSON.parse(normalized.tool_calls[0].function.arguments),{key:'x'});assert.ok(normalized.tool_calls[0].id);
+});
+test('configured non-streaming profile streams one final visible answer and clamps output to its context',async()=>{
+ const requests=[],chunks=[];const profile={...config,maxTokens:512,modelCapabilities:{protocol:'openai-chat-completions',toolCalling:true,streaming:false,contextWindowTokens:4096}};
+ const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{requests.push(JSON.parse(opts.body));return new Response(JSON.stringify({choices:[{message:{content:[{type:'text',text:'visible answer'}]},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});});
+ try{const text=await createLocalModelAdapter(profile).chatStream([],{maxTokens:9000,onChunk:t=>chunks.push(t)});assert.equal(text,'visible answer');assert.deepEqual(chunks,['visible answer']);assert.equal(requests.length,1);assert.equal(requests[0].stream,undefined);assert.equal(requests[0].max_tokens,512);}finally{fetch.mock.restore();}
+});
+test('disabled tool capability rejects before sending a tool request',async()=>{
+ const fetch=mock.method(globalThis,'fetch',async()=>{throw Error('must not send');});
+ try{await assert.rejects(createLocalModelAdapter({...config,modelCapabilities:{protocol:'openai-chat-completions',toolCalling:false,streaming:true,contextWindowTokens:8192}}).chat([],{tools:[{type:'function',function:{name:'x',parameters:{type:'object',properties:{},required:[]}}}]}),{code:'MODEL_CAPABILITY_UNAVAILABLE'});}finally{fetch.mock.restore();}
+});
+test('stream adapter keeps reasoning private and recovers with the configured budget when the small stream budget is exhausted',async()=>{
+ const requests=[],chunks=[],diagnostics=[];
+ const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{
+  const body=JSON.parse(opts.body);requests.push(body);
+  if(body.stream)return new Response(`data: ${JSON.stringify({choices:[{delta:{reasoning_content:'private reasoning'},finish_reason:'length'}]})}\n\ndata: [DONE]\n\n`,{status:200});
+  return new Response(JSON.stringify({model:'alternate',choices:[{message:{content:'recovered answer'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+ });
+ try {
+ const result=await createLocalModelAdapter(config).chatStream([{role:'user',content:'synthetic prompt'}],{maxTokens:96,onChunk:t=>chunks.push(t),onDiagnostic:d=>diagnostics.push(d)});
+  assert.equal(result,'recovered answer');assert.deepEqual(chunks,['recovered answer']);
+  assert.equal(requests[1].max_tokens,config.maxTokens);assert.equal(diagnostics[0].reasoningChars,'private reasoning'.length);assert.equal(diagnostics[1].fallback,true);
+  assert.ok(!chunks.join('').includes('private reasoning'));
+ } finally {fetch.mock.restore();}
+});
+test('native stream exposes only assistant content deltas and keeps reasoning/tool metadata out of callbacks',async()=>{
+ const chunks=[];const fetch=mock.method(globalThis,'fetch',async()=>new Response([
+  `data: ${JSON.stringify({choices:[{delta:{reasoning_content:'private'},finish_reason:null}]})}`,
+  `data: ${JSON.stringify({choices:[{delta:{content:'visible'},finish_reason:null}]})}`,
+  `data: ${JSON.stringify({choices:[{delta:{tool_calls:[{index:0,function:{arguments:'{"path":"x"}'}}]},finish_reason:null}]})}`,
+  `data: ${JSON.stringify({choices:[{delta:{},finish_reason:'stop'}]})}`,
+  'data: [DONE]',''
+ ].join('\n'),{status:200}));
+ try {assert.equal(await createLocalModelAdapter(config).chatStream([{role:'user',content:'synthetic prompt'}],{onChunk:t=>chunks.push(t)}),'visible');assert.deepEqual(chunks,['visible']);}
+ finally {fetch.mock.restore();}
 });
 test('embedding adapter sends configured model and prefix',async()=>{
  const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{const b=JSON.parse(opts.body);assert.equal(b.model,'alternate-embed');assert.deepEqual(b.input,['query: test']);return {ok:true,json:async()=>({data:[{index:0,embedding:[1,2]}]})};});
- try{assert.deepEqual(await createLocalModelAdapter(config,{}).embedTexts(['test'],'query: '),[[1,2]]);}finally{fetch.mock.restore();}
+ try{assert.deepEqual(await createLocalModelAdapter(config).embedTexts(['test'],'query: '),[[1,2]]);}finally{fetch.mock.restore();}
 });
 const read={name:'read_text_file',inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path']}};
 test('gateway only exposes discovered, approved, compatible tools',()=>{

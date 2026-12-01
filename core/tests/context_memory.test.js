@@ -34,10 +34,25 @@ test('lexical conditioning uses source files, refreshes edits, and never calls e
  try {
    const m=service(root,{readMemoryFile:async f=>{reads++;return fs.promises.readFile(path.join(root,f),'utf8');},embedTexts:async()=>{throw Error('must not embed');}});
    assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses SQLite']);
-   assert.deepEqual(await m.peekMemory('unrelated'),[]);assert.equal(reads,1);
+   assert.deepEqual(await m.peekMemory('unrelated'),[]);assert.equal(reads,1); // missing provenance is detected locally; empty results skip it
    fs.writeFileSync(p,'- Polaris uses PostgreSQL\n');
-   assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses PostgreSQL']);assert.equal(reads,2);
+   assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses PostgreSQL']);assert.equal(reads,2); // changed source refreshed; absent journal is not repeatedly queried
    fs.unlinkSync(p);assert.deepEqual(await m.peekMemory('Polaris'),[]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('provenance snapshot refreshes when the journal changes and never promotes an untrusted source',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-provenance-'));fs.mkdirSync(path.join(root,'memory'));
+ fs.writeFileSync(path.join(root,'memory','projects.md'),'- Polaris uses SQLite\n');
+ const journal=path.join(root,'memory','change_history.jsonl');
+ const event=source=>JSON.stringify({file:'projects.md',newText:'Polaris uses SQLite',source_type:source})+'\n';
+ fs.writeFileSync(journal,event('user_confirmed'));let reads=0;
+ try {
+   const m=service(root,{readMemoryFile:async f=>{reads++;return fs.promises.readFile(path.join(root,f),'utf8');}});
+   assert.equal((await m.peekMemory('Polaris'))[0].source_type,'user_confirmed');assert.equal(reads,2);
+   assert.equal((await m.peekMemory('Polaris'))[0].source_type,'user_confirmed');assert.equal(reads,2);
+   fs.writeFileSync(journal,event('model_inference'));
+   assert.equal((await m.peekMemory('Polaris'))[0].source_type,'model_inference');assert.equal(reads,3);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 

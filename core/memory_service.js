@@ -18,6 +18,7 @@ const MEMORY_FILES = [
 const RULES_PATH = "memory/MEMORY_RULES.md";
 const INDEX_PATH = "memory/memory_index.md";
 const CACHE_PATH = path.join(CONFIG.projectDir, "memory", ".embeddings.json");
+const PROVENANCE_PATH = path.join(CONFIG.projectDir, "memory", "change_history.jsonl");
 
 // Regex tiếng Việt: \b của JS không nhận dạng dấu, nên dùng lookaround theo \p{L}.
 function vnWords(words) {
@@ -196,20 +197,57 @@ async function loadMemoryEntries() {
 
 // Existing journal is the provenance store. Legacy entries remain unknown;
 // matching an old journal event without provenance never upgrades trust.
-async function attachSources(entries) {
-    const latest = new Map();
+let provenanceSnapshot = null;
+let provenanceRead = null;
+function invalidateProvenanceCache() {
+    provenanceSnapshot = null;
+    provenanceRead = null;
+}
+async function readProvenanceEvents() {
+    let stamp = null;
     try {
-        const journal = await readMemoryFile("memory/change_history.jsonl");
-        for (const line of journal.split(/\r?\n/)) {
-            try {
-                const e=JSON.parse(line);
-                if (!MEMORY_FILES.includes(e.file)) continue;
-                if(typeof e.oldText==="string") latest.delete(JSON.stringify([e.file,e.oldText]));
-                if(typeof e.newText==="string") latest.set(JSON.stringify([e.file,e.newText]),
-                    ["user_statement","user_confirmed","tool_verified","model_inference"].includes(e.source_type)?e.source_type:"unknown");
-            }catch{}
+        const st = await fs.promises.lstat(PROVENANCE_PATH);
+        if (st.isFile() && !st.isSymbolicLink() && st.size <= 8 * 1024 * 1024) {
+            stamp = [st.mtimeMs, st.ctimeMs, st.size].join(":");
         }
-    }catch{}
+    } catch (error) { if (error?.code === "ENOENT") stamp = "missing"; }
+    if (stamp && provenanceSnapshot?.stamp === stamp) return provenanceSnapshot.events;
+    if (stamp === "missing") {
+        provenanceSnapshot = {stamp,events:[]};
+        return [];
+    }
+    if (provenanceRead) return provenanceRead;
+    provenanceRead = (async () => {
+        try {
+            const journal = await readMemoryFile("memory/change_history.jsonl");
+            const events = [];
+            for (const line of journal.split(/\r?\n/)) {
+                try {
+                    const event = JSON.parse(line);
+                    if (event && typeof event === "object") events.push(event);
+                } catch {}
+            }
+            if (stamp) provenanceSnapshot = {stamp, events};
+            return events;
+        } catch {
+            // A failed read is never cached as trusted provenance.
+            provenanceSnapshot = null;
+            return [];
+        } finally {
+            provenanceRead = null;
+        }
+    })();
+    return provenanceRead;
+}
+async function attachSources(entries) {
+    if (!entries.length) return entries;
+    const latest = new Map();
+    for (const e of await readProvenanceEvents()) {
+        if (!MEMORY_FILES.includes(e.file)) continue;
+        if(typeof e.oldText==="string") latest.delete(JSON.stringify([e.file,e.oldText]));
+        if(typeof e.newText==="string") latest.set(JSON.stringify([e.file,e.newText]),
+            ["user_statement","user_confirmed","tool_verified","model_inference"].includes(e.source_type)?e.source_type:"unknown");
+    }
     return entries.map(e=>({...e,source_type:latest.get(JSON.stringify([e.file,e.text]))||"unknown"}));
 }
 
@@ -238,6 +276,17 @@ async function loadMemoryRules() {
 // MEMORY MANAGER - CLASSIFICATION & SAFETY
 // ========================================
 
+const MODEL_TOPIC = /(?:\bmodel\b|\bllm\b|mô hình)/iu;
+function configuredModelMention(value) {
+    const id=String(CONFIG.model||'').trim().toLocaleLowerCase('vi');
+    return !!id&&String(value||'').toLocaleLowerCase('vi').includes(id);
+}
+function configuredModelPattern() {
+    const id=String(CONFIG.model||'').trim();
+    const escaped=id.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    return escaped?new RegExp(`(?:${MODEL_TOPIC.source}|${escaped})`,'iu'):MODEL_TOPIC;
+}
+
 function classifyMemory(content) {
     const text = content.toLowerCase();
 
@@ -253,7 +302,7 @@ function classifyMemory(content) {
         return "profile.md";
     }
 
-    if (/jarvis|lm studio|qwen|mcp|node\.js|nodejs|npm|agent\.js|dự án|hệ thống|đang phát triển|đang sử dụng model/.test(text)) {
+    if (/jarvis|lm studio|mcp|node\.js|nodejs|npm|agent\.js|dự án|hệ thống|đang phát triển|model|llm/.test(text) || configuredModelMention(text)) {
         return "projects.md";
     }
 
@@ -336,7 +385,7 @@ function listTopic(input) {
     const known = [
         [/node\.?js|nodejs/iu, /node\.?js|nodejs/iu],
         [/lm studio/iu, /lm studio/iu],
-        [/qwen/iu, /qwen/iu],
+        [MODEL_TOPIC, configuredModelPattern()],
         [/filesystem mcp|\bmcp\b/iu, /filesystem mcp|\bmcp\b/iu],
         [/memory retrieval/iu, /memory retrieval/iu],
         [/voice interaction/iu, /voice interaction/iu]
@@ -533,15 +582,8 @@ function correctionKey(query,history){
 async function getRouteCorrection(query,history=[]){
     const key=correctionKey(query,history);
     let choice=null;
-    try{
-        const journal=await readMemoryFile("memory/change_history.jsonl");
-        for(const line of journal.split('\n')){
-            try{
-                const e=JSON.parse(line);
-                if(e.source_type==='user_correction'&&e.action==='route_correction'&&e.query_hash===key&&['memory','chat'].includes(e.route))choice=e.route;
-            }catch{}
-        }
-    }catch{}
+    for(const e of await readProvenanceEvents())
+        if(e.source_type==='user_correction'&&e.action==='route_correction'&&e.query_hash===key&&['memory','chat'].includes(e.route))choice=e.route;
     return choice;
 }
 let correctionQueue=Promise.resolve();
@@ -761,6 +803,7 @@ async function answerFromMemory(userInput, presetHits = null, history = [], voic
 async function appendToFile(relPath, text) {
     if (hasMcpTool("append_file")) {
         await callMcp("append_file", { path: relPath, content: text });
+        if (relPath === "memory/change_history.jsonl") invalidateProvenanceCache();
         return;
     }
 
@@ -770,6 +813,7 @@ async function appendToFile(relPath, text) {
         path: relPath,
         content: before + text
     });
+    if (relPath === "memory/change_history.jsonl") invalidateProvenanceCache();
 }
 
 async function appendEntry(file, text) {
@@ -903,7 +947,7 @@ function memoryFactSlot(text) {
     if (/(?:ưu tiên|tập trung).*(?:phát triển|triển khai)|(?:phát triển|triển khai).*(?:ưu tiên)/iu.test(t)) return "project.priority";
     if (/(?:node\.?js|javascript|typescript)/iu.test(t) && /(?:agent|jarvis|dự án|hệ thống|phát triển|xây dựng|sử dụng|chạy)/iu.test(t)) return "agent.runtime";
     if (/(?:lm studio|ollama)/iu.test(t)) return "model.host";
-    if (/(?:qwen|gemma|llama|mistral|deepseek)/iu.test(t) && /(?:model|mô hình|sử dụng|đang chạy|jarvis|dự án)/iu.test(t)) return "model.identity";
+    if (MODEL_TOPIC.test(t) || configuredModelMention(t)) return "model.identity";
     return null;
 }
 
@@ -914,7 +958,7 @@ function isSameAgentRuntimeFact(a, b) {
     // Không gộp câu có thông tin phiên bản, hoặc thông tin kỹ thuật khác.
     const version = /\bv?\d+\.\d+(?:\.\d+)?\b/u;
     if (version.test(a) || version.test(b)) return false;
-    const extra = /(?:express|typescript|npm|electron|react|mcp|lm studio|qwen|port|api|database|cơ sở dữ liệu)/iu;
+    const extra = /(?:express|typescript|npm|electron|react|mcp|lm studio|model|llm|port|api|database|cơ sở dữ liệu)/iu;
     if (extra.test(a) || extra.test(b)) return false;
     return true;
 }
@@ -1238,7 +1282,7 @@ async function extractCandidates(userText) {
         stage: "response",
         finish: message.finishReason,
         hasContent: typeof message.content === "string" && message.content.trim().length > 0,
-        hasReasoning: typeof message.reasoning_content === "string" && message.reasoning_content.trim().length > 0
+        hasReasoning: message.hasReasoning === true
     });
 
     if (message.finishReason === "length") {

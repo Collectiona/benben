@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Pipeline giọng nói: Qwen (stream NDJSON) -> câu hoàn chỉnh -> worker VieNeu.
+"""Pipeline giọng nói: BEN Core (stream NDJSON) -> câu hoàn chỉnh -> worker VieNeu.
 
 Không phụ thuộc micro, Whisper hay sounddevice, nên có thể kiểm thử độc lập.
 """

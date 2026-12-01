@@ -31,7 +31,7 @@ async function one(c,arm){
  const requests=[];const start=Date.now();
  const chat=async(messages,opts={})=>{
    const t=Date.now();const reply=await model.chat(messages,{...opts,signal:AbortSignal.timeout(60000)});
-   requests.push({ms:Date.now()-t,systemTokens:estimateTokens(messages[0]?.content),historyMessages:messages.filter(m=>m.role==='user'||m.role==='assistant').length-1,tools:opts.tools?.length||0,finish:reply.finishReason,reasoningField:typeof reply.reasoning_content==='string'&&reply.reasoning_content.length>0});
+   requests.push({ms:Date.now()-t,systemTokens:estimateTokens(messages[0]?.content),historyMessages:messages.filter(m=>m.role==='user'||m.role==='assistant').length-1,tools:opts.tools?.length||0,finish:reply.finishReason,reasoningPresent:reply.hasReasoning===true});
    return reply;
  };
  let answer;

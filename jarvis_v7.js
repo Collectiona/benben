@@ -364,7 +364,10 @@ function executeLocalTool(name) {
 // LM STUDIO API
 // ========================================
 
-const {chat, chatStream, embedTexts, ModelOutputError, createThinkFilter} = require("./adapters/local_model").createLocalModelAdapter(CONFIG);
+const baseModelAdapter = require("./adapters/local_model").createLocalModelAdapter(CONFIG);
+const modelScheduler = require("./core/model_scheduler").createModelScheduler(baseModelAdapter);
+const {chat, chatStream, embedTexts} = modelScheduler;
+const {ModelOutputError, createThinkFilter} = baseModelAdapter;
 
 // ========================================
 // VECTOR CACHE (có thể xóa và tái tạo bất cứ lúc nào)
@@ -471,8 +474,8 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     // 3. Shared tool-aware Agent for both Chat and Voice. Memory remains a dedicated service.
     const wantsFiles = requiresFileTools(userInput);
     const ctx = {
-        chat, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
-        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, historyTokenBudget: CONFIG.historyTokenBudget,
+        chat, chatStream, onChunk, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
+        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, maxAgentSteps:CONFIG.maxAgentSteps, historyTokenBudget: CONFIG.historyTokenBudget, modelCapabilities:CONFIG.modelCapabilities,
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
         semanticMemoryRoute: process.env.JARVIS_SEMANTIC_MEMORY === '1' ? memory.semanticMemoryRoute : undefined,
@@ -595,7 +598,7 @@ function parseRequestLine(raw) {
     if (line.startsWith("@@REQ@@ ")) {
         try {
             const o = JSON.parse(line.slice(8));
-            return { id: o.id ? String(o.id) : null, text: String(o.text || "").trim(), voice: !!o.voice };
+            return { id: o.id ? String(o.id) : null, text: String(o.text || "").trim(), voice: !!o.voice, stream: !!o.stream || !!o.voice };
         } catch {
             return { id: null, text: "", voice: false, error: "Yêu cầu không đúng định dạng JSON" };
         }
@@ -611,6 +614,12 @@ function emitDone(req, payload) {
     if (process.env.JARVIS_PROTOCOL === "1") {
         console.log("@@JARVIS_DONE@@ " + JSON.stringify({ id: req.id, ...payload }));
     }
+}
+
+function emitNotice(req,text) {
+    if (!text) return;
+    if (process.env.JARVIS_PROTOCOL === "1") console.log("@@JARVIS_NOTICE@@ " + JSON.stringify({id:req.id,text:String(text).slice(0,12000)}));
+    else console.log("\nJARVIS:\n"+text+"\n");
 }
 
 function throwIfAborted(signal) {
@@ -717,17 +726,19 @@ async function processInput(req, signal, history) {
     }
 
     // Voice qua giao thức: mọi token từ LM Studio được đẩy ra ngay (CHUNK) để client TTS bắt đầu sớm.
-    const onChunk = voiceMode && protocol
+    let streamChunkCount = 0;
+    const onChunk = (req.stream || voiceMode) && protocol
         ? (token) => {
-            if (!signal.aborted) console.log("@@JARVIS_CHUNK@@ " + JSON.stringify({ id: req.id, text: token }));
+            if (!signal.aborted) { streamChunkCount++; console.log("@@JARVIS_CHUNK@@ " + JSON.stringify({ id: req.id, text: token })); }
         }
         : null;
 
     if(process.env.JARVIS_DEBUG==='1') console.log('[TURN BEGIN]',JSON.stringify({id:req.id,voice:voiceMode}));
     const rawAnswer = await runAgent(input, history, voiceMode, onChunk, signal,!feedback?.record);
+    if(onChunk&&streamChunkCount===0&&rawAnswer)onChunk(rawAnswer);
     if(process.env.JARVIS_DEBUG==='1') console.log('[TURN END]',JSON.stringify({id:req.id}));
     throwIfAborted(signal);
-    const answer = voiceMode ? compactVoiceAnswer(rawAnswer) : rawAnswer;
+    const answer = voiceMode && streamChunkCount === 0 ? compactVoiceAnswer(rawAnswer) : rawAnswer;
     if (!answer || !String(answer).trim()) {
         throw new ModelOutputError("Model không trả về nội dung cho yêu cầu này.");
     }
@@ -740,8 +751,11 @@ async function processInput(req, signal, history) {
     record(history, input, answer);
 
     if (CONFIG.autoExtract && !voiceMode && !input.startsWith("/") && !requiresFileTools(input) && !isMcpToolQuestion(input) && !require("./core/tool_agent").apparentAction(require("./core/tool_agent").currentCommand(input)) && shouldExtract(input)) {
-        const proposal = await proposeFromConversation(input);
-        if (proposal) jarvisReply(proposal);
+        const extractionInput=input, noticeRequest={id:req.id};
+        void modelScheduler.withPriority('background',async()=>{
+            const proposal=await proposeFromConversation(extractionInput);
+            if(proposal)emitNotice(noticeRequest,proposal);
+        }).catch(error=>console.warn('[MEMORY EXTRACTION] deferred work failed',error.name||'error'));
     }
 }
 

@@ -8,6 +8,7 @@ const { StringDecoder } = require("node:string_decoder");
 const DEFAULT_CORE = path.join(__dirname, "..", "jarvis_v7.js");
 const DEFAULT_IDLE_MS = Number(process.env.JARVIS_IDLE_TIMEOUT_MS || 120000);
 const MAX_QUEUE = 10;
+const REQUEST_PRIORITY = Object.freeze({ background: 0, normal: 1, interactive: 2 });
 
 class CancelledError extends Error {
   constructor(message = "Đã hủy yêu cầu") {
@@ -94,7 +95,7 @@ class Bridge extends EventEmitter {
       this.lastError = line;
       return;
     }
-    const m = /^@@JARVIS_(CHUNK|REPLY|DONE)@@ ?(.*)$/.exec(line);
+    const m = /^@@JARVIS_(CHUNK|REPLY|DONE|NOTICE)@@ ?(.*)$/.exec(line);
     if (!m) {
       if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK)\]/.test(line)) {
         console.log(line);
@@ -106,6 +107,10 @@ class Bridge extends EventEmitter {
       payload = JSON.parse(m[2]);
     } catch {
       this.lastError = "Lỗi giao thức từ core: " + line.slice(0, 200);
+      return;
+    }
+    if (m[1] === "NOTICE") {
+      if (payload.id && typeof payload.text === "string" && payload.text.length <= 12000) this.emit("notice", {id:String(payload.id),text:payload.text});
       return;
     }
     const job = this.jobs.get(payload.id);
@@ -144,7 +149,7 @@ class Bridge extends EventEmitter {
     }
   }
 
-  submit({ text, voice = false, onChunk = null }) {
+  submit({ text, voice = false, stream = false, onChunk = null, priority = "normal", interrupt = false }) {
     let resolve;
     let reject;
     const promise = new Promise((res, rej) => {
@@ -155,6 +160,8 @@ class Bridge extends EventEmitter {
       id: crypto.randomUUID(),
       text: String(text ?? "").replace(/[\r\n]+/g, " ").trim(),
       voice: !!voice,
+      stream: !!stream || !!voice,
+      priority: Object.hasOwn(REQUEST_PRIORITY, priority) ? REQUEST_PRIORITY[priority] : REQUEST_PRIORITY.normal,
       onChunk,
       replies: [],
       chunks: [],
@@ -174,6 +181,24 @@ class Bridge extends EventEmitter {
     }
     this.jobs.set(job.id, job);
     this.queue.push(job);
+    this.queue.sort((a, b) => b.priority - a.priority);
+    // Interactive chat can replace a long-running turn. The core receives
+    // CANCEL before the replacement request and checks its AbortSignal at
+    // model/tool boundaries; approved writes still retain their own gates.
+    if (interrupt) {
+      const displaced = this.queue.filter((queued) => queued !== job && queued.priority <= job.priority);
+      if (displaced.length) {
+        const displacedSet = new Set(displaced);
+        this.queue = this.queue.filter((queued) => !displacedSet.has(queued));
+        for (const queued of displaced) {
+          this.jobs.delete(queued.id);
+          clearTimeout(queued.timer);
+          queued.reject(new CancelledError("Replaced by a newer interactive request"));
+        }
+      }
+    }
+    const activeId = interrupt && this.inFlight && this.inFlight.priority <= job.priority ? this.inFlight.id : null;
+    if (activeId) this.cancel(activeId);
     this.pump();
     return job;
   }
@@ -196,7 +221,7 @@ class Bridge extends EventEmitter {
     this.inFlight = job;
     this.armTimer(job);
     try {
-      this.child.stdin.write("@@REQ@@ " + JSON.stringify({ id: job.id, text: job.text, voice: job.voice }) + "\n");
+      this.child.stdin.write("@@REQ@@ " + JSON.stringify({ id: job.id, text: job.text, voice: job.voice, stream: job.stream }) + "\n");
     } catch (e) {
       this.jobs.delete(job.id);
       clearTimeout(job.timer);

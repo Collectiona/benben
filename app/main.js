@@ -1,2 +1,133 @@
-const $=id=>document.getElementById(id);const msg=$('messages'),form=$('form'),input=$('input'),send=$('send'),status=$('status');function add(who,text,mine=false){const box=document.createElement('div');box.className='bubble'+(mine?' mine':'');const label=document.createElement('small');label.textContent=who;const textNode=document.createElement('div');textNode.textContent=text;box.append(label,textNode);msg.append(box);box.scrollIntoView({block:'end'});return box;}async function check(){try{const r=await fetch('/api/status');const s=await r.json();status.textContent=s.ready?'● JARVIS sẵn sàng':'● Đang khởi động lõi';status.style.color=s.ready?'#92d8a9':'#dcb671';if(!s.connected)status.textContent='● Lõi đã dừng';}catch{status.textContent='● Mất kết nối';}}setInterval(check,3000);check();input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.requestSubmit();}});form.addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;add('Cậu chủ',text,true);input.value='';send.disabled=true;const waiting=add('JARVIS','Đang xử lý...');try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})});const j=await r.json();waiting.lastChild.textContent=r.ok?j.answer:('Lỗi: '+j.error);}catch(err){waiting.lastChild.textContent='Không thể kết nối: '+err.message;}finally{send.disabled=false;input.focus();}});
-let lastVoiceId=0,voicePolling=false;async function pollVoice(){if(voicePolling)return;voicePolling=true;try{const r=await fetch("/api/voice-turns");if(!r.ok)return;const j=await r.json();if(j.turns.length&&j.turns.at(-1).id<lastVoiceId)lastVoiceId=0;for(const t of j.turns){if(t.id<=lastVoiceId)continue;add("Cậu chủ (Voice)",t.message,true);add("JARVIS",t.answer);lastVoiceId=t.id;}}catch{}finally{voicePolling=false;}}setInterval(pollVoice,1000);pollVoice();
+const $ = id => document.getElementById(id);
+const msg = $('messages'), form = $('form'), input = $('input'), send = $('send'), status = $('status');
+let activeRequest = null;
+
+function add(who, text, mine = false) {
+  const box = document.createElement('div');
+  box.className = 'bubble' + (mine ? ' mine' : '');
+  const label = document.createElement('small');
+  label.textContent = who;
+  const textNode = document.createElement('div');
+  textNode.textContent = text;
+  box.append(label, textNode);
+  msg.append(box);
+  box.scrollIntoView({block:'end'});
+  return box;
+}
+
+async function check() {
+  try {
+    const response = await fetch('/api/status');
+    const state = await response.json();
+    status.textContent = state.ready ? '● JARVIS sẵn sàng' : '● Đang khởi động lõi';
+    status.style.color = state.ready ? '#92d8a9' : '#dcb671';
+    if (!state.connected) status.textContent = '● Lõi đã dừng';
+  } catch { status.textContent = '● Mất kết nối'; }
+}
+setInterval(check, 3000);
+check();
+input.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
+});
+
+send.addEventListener('click', event => {
+  if (!activeRequest) return;
+  event.preventDefault();
+  activeRequest.abort();
+});
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  // Pressing Enter while a turn is active sends the new turn at interactive
+  // priority; the server cancels the previous request before dispatching it.
+  if (activeRequest) activeRequest.abort();
+  add('Cậu chủ', text, true);
+  input.value = '';
+  const waiting = add('JARVIS', 'Đang xử lý...');
+  const output = waiting.lastChild;
+  const controller = new AbortController();
+  activeRequest = controller;
+  send.textContent = 'Hủy';
+  try {
+    const response = await fetch('/api/chat-stream', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({message:text}), signal:controller.signal
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || `HTTP ${response.status}`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '', finalAnswer = '', gotDone = false;
+    while (true) {
+      const {value, done} = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), {stream:!done});
+      let end;
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, end).trim();
+        buffer = buffer.slice(end + 1);
+        if (!line) continue;
+        const eventData = JSON.parse(line);
+        if (eventData.type === 'chunk') {
+          finalAnswer += eventData.text || '';
+          output.textContent = finalAnswer;
+          waiting.scrollIntoView({block:'end'});
+        } else if (eventData.type === 'done') {
+          gotDone = true;
+          output.textContent = eventData.answer || finalAnswer;
+        } else if (eventData.type === 'error') throw new Error(eventData.message || 'Lỗi từ JARVIS Core');
+      }
+      if (done) break;
+    }
+    if (!gotDone) throw new Error('Luồng kết thúc trước khi có sự kiện done');
+  } catch (error) {
+    if (error.name === 'AbortError') output.textContent = 'Đã gửi yêu cầu hủy.';
+    else output.textContent = 'Lỗi: ' + error.message;
+  } finally {
+    if (activeRequest === controller) {
+      activeRequest = null;
+      send.textContent = 'Gửi';
+      input.focus();
+    }
+  }
+});
+
+let lastVoiceId = 0, voicePolling = false;
+async function pollVoice() {
+  if (voicePolling) return;
+  voicePolling = true;
+  try {
+    const response = await fetch('/api/voice-turns');
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.turns.length && data.turns.at(-1).id < lastVoiceId) lastVoiceId = 0;
+    for (const turn of data.turns) {
+      if (turn.id <= lastVoiceId) continue;
+      add('Cậu chủ (Voice)', turn.message, true);
+      add('JARVIS', turn.answer);
+      lastVoiceId = turn.id;
+    }
+  } catch {} finally { voicePolling = false; }
+}
+setInterval(pollVoice, 1000);
+pollVoice();
+
+let lastNoticeId = 0, noticePolling = false;
+async function pollNotices() {
+  if (noticePolling) return;
+  noticePolling = true;
+  try {
+    const response = await fetch(`/api/notices?after=${lastNoticeId}`);
+    if (!response.ok) return;
+    const data = await response.json();
+    for (const notice of data.notices) {
+      add('JARVIS · Đề xuất bộ nhớ', notice.text);
+      lastNoticeId = notice.id;
+    }
+  } catch {} finally { noticePolling = false; }
+}
+setInterval(pollNotices, 1000);
+pollNotices();

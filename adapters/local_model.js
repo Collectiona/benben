@@ -1,4 +1,5 @@
 "use strict";
+const crypto = require('node:crypto');
 function normalizeMessages(messages) {
     const system = messages.filter(m => m.role === "system");
     const rest = messages.filter(m => m.role !== "system");
@@ -18,19 +19,70 @@ function cleanAnswer(content) {
         .trim();
 }
 
+function textContent(content) {
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content.map(part => typeof part === 'string' ? part : part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('');
+}
+
+function normalizeToolCalls(message) {
+    const calls = Array.isArray(message.tool_calls) && message.tool_calls.length
+        ? message.tool_calls
+        : message.function_call ? [{id:message.function_call.id,type:'function',function:message.function_call}] : [];
+    return calls.map(call => {
+        const fn = call?.function || call;
+        const name = fn?.name;
+        const args = fn?.arguments;
+        if (typeof name !== 'string' || !name || !(typeof args === 'string' || (args && typeof args === 'object' && !Array.isArray(args))))
+            throw new Error('Local model returned an invalid function call; no tool was executed.');
+        return {
+            id:typeof call.id === 'string' && call.id ? call.id : `call_${crypto.randomUUID()}`,
+            type:'function',
+            function:{name,arguments:typeof args === 'string' ? args : JSON.stringify(args)}
+        };
+    });
+}
+
+function normalizeResponse(data, config) {
+    const choice = data?.choices?.[0];
+    const message = choice?.message || data?.message;
+    if (!message || typeof message !== 'object') throw new Error('Local model returned no compatible assistant message.');
+    const usage = data.usage ? {
+        promptTokens:Number(data.usage.prompt_tokens) || 0,
+        completionTokens:Number(data.usage.completion_tokens) || 0,
+        reasoningTokens:Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0
+    } : null;
+    const reasoning = message.reasoning_content ?? message.reasoning ?? message.analysis;
+    return {
+        role:'assistant',
+        content:cleanAnswer(textContent(message.content) || textContent(message.refusal)),
+        tool_calls:normalizeToolCalls(message),
+        finishReason:choice?.finish_reason ?? choice?.stop_reason ?? data?.finish_reason ?? data?.stop_reason ?? null,
+        usage,
+        modelId:typeof data.model === 'string' ? data.model : config.model,
+        hasReasoning:typeof reasoning === 'string' ? reasoning.trim().length > 0 : Array.isArray(reasoning) ? reasoning.length > 0 : false
+    };
+}
+
+class ModelCapabilityError extends Error {
+    constructor(message) { super(message); this.name='ModelCapabilityError'; this.code='MODEL_CAPABILITY_UNAVAILABLE'; }
+}
 
 
-function createLocalModelAdapter(CONFIG, env = process.env) {
-    const mode = env.JARVIS_LLM_THINKING_OPTION || (/qwen3/i.test(CONFIG.model) ? "qwen" : "none");
-    if (!["qwen", "none"].includes(mode)) throw new Error("Invalid JARVIS_LLM_THINKING_OPTION");
-    const thinkingOptions = mode === "qwen" ? {chat_template_kwargs:{enable_thinking:false}} : {};
+function createLocalModelAdapter(CONFIG) {
+    const capabilities = CONFIG.modelCapabilities || {protocol:'openai-chat-completions',toolCalling:true,streaming:true,contextWindowTokens:8192};
+    if (capabilities.protocol !== 'openai-chat-completions') throw new ModelCapabilityError(`Protocol ${capabilities.protocol} requires a compatible adapter.`);
+    const templateKwargs = CONFIG.chatTemplateKwargs || {};
+    const requestTemplateOptions = Object.keys(templateKwargs).length ? {chat_template_kwargs:templateKwargs} : {};
+    const boundedTokens = requested => Math.min(Math.max(1,Number(requested) || CONFIG.maxTokens),CONFIG.maxTokens || capabilities.contextWindowTokens || 512);
 async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
+    if (tools.length && !capabilities.toolCalling) throw new ModelCapabilityError('Tool calling is disabled for the configured model profile. No tool request was sent.');
     const body = {
         model: CONFIG.model,
         messages: normalizeMessages(messages),
         temperature,
-        max_tokens: maxTokens,
-        ...thinkingOptions
+        max_tokens: boundedTokens(maxTokens),
+        ...requestTemplateOptions
     };
 
     if (tools.length > 0) {
@@ -51,28 +103,17 @@ async function chat(messages, { tools = [], forceTool = false, temperature = 0.2
         throw new Error(`Local model API lỗi: ${response.status} ${await response.text()}`);
     }
 
-    const data = await response.json();
-    const message = data.choices?.[0]?.message;
-
-    if (!message) {
-        throw new Error("Model không trả về message hợp lệ.");
-    }
-
-    Object.defineProperty(message, "finishReason", {
-        value: data.choices?.[0]?.finish_reason ?? null,
-        enumerable: false
-    });
-
-    return message;
+    return normalizeResponse(await response.json(),CONFIG);
 }
 
 
 // Lỗi có kiểu khi model không sinh được nội dung. Không bao giờ thay bằng câu trả lời giả.
 class ModelOutputError extends Error {
-    constructor(message) {
+    constructor(message, diagnostics = {}) {
         super(message);
         this.name = "ModelOutputError";
         this.code = "EMPTY_MODEL_OUTPUT";
+        this.diagnostics = Object.freeze({...diagnostics});
     }
 }
 
@@ -130,7 +171,15 @@ function createThinkFilter() {
 
 // Stream token từ LM Studio. onChunk nhận từng đoạn văn bản hiển thị (đã lọc <think>).
 // signal (AbortSignal) hủy request HTTP tới LM Studio ngay lập tức.
-async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = undefined } = {}) {
+async function chatStream(messages, { maxTokens = CONFIG.maxTokens, onChunk = null, onDiagnostic = null, signal = undefined } = {}) {
+    const requestedTokens=boundedTokens(maxTokens);
+    if (!capabilities.streaming) {
+        const message=await chat(messages,{maxTokens:requestedTokens,signal});
+        if (message.content) onChunk?.(message.content);
+        onDiagnostic?.({modelId:message.modelId,requestedTokens,finishReason:message.finishReason,usage:message.usage,reasoningChars:0,eventCount:0,contentChars:message.content.length,fallback:true,streaming:false});
+        if (!message.content) throw new ModelOutputError('Configured non-streaming model returned no visible answer.',{modelId:message.modelId,finishReason:message.finishReason});
+        return message.content;
+    }
     const response = await fetch(CONFIG.chatUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -138,9 +187,9 @@ async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = 
             model: CONFIG.model,
             messages: normalizeMessages(messages),
             temperature: 0.2,
-            max_tokens: maxTokens,
+            max_tokens: requestedTokens,
             stream: true,
-            ...thinkingOptions,
+            ...requestTemplateOptions,
         }),
         signal,
     });
@@ -151,6 +200,10 @@ async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = 
     const filter = createThinkFilter();
     let buffer = "";
     let visible = "";
+    let finishReason = null;
+    let usage = null;
+    let reasoningChars = 0;
+    let eventCount = 0;
     const emit = (text) => {
         if (!text) return;
         visible += text;
@@ -166,8 +219,18 @@ async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = 
         } catch {
             return;
         }
-        const token = payload.choices?.[0]?.delta?.content;
-        if (typeof token === "string" && token) emit(filter.push(token));
+        eventCount++;
+        const choice = payload.choices?.[0];
+        const delta = choice?.delta;
+        for (const key of ['reasoning_content','reasoning','analysis']) if (typeof delta?.[key] === 'string') reasoningChars += delta[key].length;
+        finishReason = choice?.finish_reason ?? choice?.stop_reason ?? payload.stop_reason ?? finishReason;
+        if (payload.usage) usage = {
+            promptTokens:Number(payload.usage.prompt_tokens)||0,
+            completionTokens:Number(payload.usage.completion_tokens)||0,
+            reasoningTokens:Number(payload.usage.completion_tokens_details?.reasoning_tokens)||0
+        };
+        const token = textContent(delta?.content);
+        if (token) emit(filter.push(token));
     };
 
     for await (const bytes of response.body) {
@@ -183,21 +246,28 @@ async function chatStream(messages, { maxTokens = 512, onChunk = null, signal = 
     emit(filter.flush());
 
     let result = cleanAnswer(visible);
+    onDiagnostic?.({modelId:CONFIG.model,requestedTokens,finishReason,usage,reasoningChars,eventCount,contentChars:result.length,fallback:false,streaming:true});
     if (!result) {
-        // Một số build Qwen đưa toàn bộ token vào reasoning_content và không gửi delta.content.
-        // Đây là nhánh thử lại CÓ GHI LOG; nếu vẫn rỗng thì báo lỗi thật.
-        console.error("[FALLBACK] LM Studio stream không có delta.content; thử lại chế độ không stream.");
-        const fallback = await chat(messages, { maxTokens: Math.max(256, maxTokens), signal });
+        // Some runtimes emit reasoning but no visible content before the token limit.
+        // Retry once with the configured output budget; never promote reasoning to answer text.
+        const fallbackTokens = boundedTokens(Math.max(CONFIG.maxTokens || requestedTokens, requestedTokens));
+        console.warn("[MODEL STREAM] no visible content; retrying locally with configured token budget");
+        const fallback = await chat(messages, { maxTokens: fallbackTokens, signal });
         result = cleanAnswer(fallback.content || "");
         if (!result) {
-            throw new ModelOutputError("LM Studio không trả về nội dung ở cả chế độ stream và không stream. Kiểm tra model và cấu hình thinking.");
+            throw new ModelOutputError("LM Studio không trả về nội dung hiển thị sau khi thử lại với ngân sách cấu hình.", {
+                modelId:fallback.modelId || CONFIG.model, requestedTokens, retryTokens:fallbackTokens,
+                finishReason:fallback.finishReason || finishReason, usage:fallback.usage || usage,
+                reasoningChars, eventCount
+            });
         }
+        onDiagnostic?.({modelId:fallback.modelId || CONFIG.model,requestedTokens,retryTokens:fallbackTokens,finishReason:fallback.finishReason || finishReason,usage:fallback.usage || usage,reasoningChars,eventCount,contentChars:result.length,fallback:true,streaming:true});
         onChunk?.(result);
     }
     return result;
 }
 
-async function embedTexts(texts, prefix) {
+async function embedTexts(texts, prefix, {signal=undefined} = {}) {
     const vectors = [];
 
     for (let i = 0; i < texts.length; i += CONFIG.embeddingBatchSize) {
@@ -213,7 +283,8 @@ async function embedTexts(texts, prefix) {
             body: JSON.stringify({
                 model: CONFIG.embeddingModel,
                 input: batch
-            })
+            }),
+            signal
         });
 
         if (!response.ok) {
@@ -237,6 +308,6 @@ async function embedTexts(texts, prefix) {
 }
 
 
-return {chat, chatStream, embedTexts, ModelOutputError, createThinkFilter};
+return {chat, chatStream, embedTexts, ModelOutputError, ModelCapabilityError, createThinkFilter};
 }
-module.exports = {createLocalModelAdapter};
+module.exports = {createLocalModelAdapter, normalizeResponse, normalizeToolCalls, textContent, ModelCapabilityError};

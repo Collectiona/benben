@@ -52,7 +52,7 @@ test('actual runAgent and chat share the clock tool across chat and voice',async
   assert.deepEqual(requests[0].body.tools,requests[1].body.tools.filter(t=>t.function.name!=='clarify_speech'));
   assert.ok(requests[1].body.tools.some(t=>t.function.name==='clarify_speech') || process.env.JARVIS_ADAPTIVE_SPEECH==='0');
   assert.deepEqual(requests[0].body.messages.slice(1),requests[1].body.messages.slice(1));
-  assert.equal(requests[0].body.chat_template_kwargs.enable_thinking,false);
+  assert.equal(requests[0].body.chat_template_kwargs,undefined);
   assert.equal(requests[0].body.tool_choice,'auto');
   assert.ok(requests[0].body.tools.some(t=>t.function.name==='get_time'));
 });
@@ -113,7 +113,7 @@ test('clock uses actual local tool result and no second inference',async()=>{
 });
 test('unified read-only tool result is passed back to model without tool access',async()=>{
   const calls=[];const context={checkAbort:s=>s?.throwIfAborted(),readFile:async()=> 'DATA_TEST',chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?tool('read_text_file',{path:'a.txt'}):say('Nội dung: DATA_TEST');}};
-  assert.equal(await runToolAgent('Đọc file a.txt',[],context),'Nội dung: DATA_TEST');assert.equal(calls.length,2);assert.equal(calls[1].opts.tools,undefined);assert.equal(calls[1].messages.at(-1).content,'DATA_TEST');
+  assert.equal(await runToolAgent('Đọc file a.txt',[],context),'Nội dung: DATA_TEST');assert.equal(calls.length,2);assert.deepEqual(calls[1].opts.tools.map(t=>t.function.name),['read_text_file']);assert.equal(calls[1].messages.findLast(m=>m.role==='tool').content,'DATA_TEST');assert.match(calls[1].messages.at(-1).content,/Continue the original request/);
 });
 test.after(()=>{fs.rmSync(root,{recursive:true,force:true});mock.restoreAll();});
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Client giọng nói liên tục cho JARVIS: micro -> Whisper -> Qwen (stream) -> VieNeu (stream).
+"""Client giọng nói liên tục cho JARVIS: micro -> Whisper -> local LLM (stream) -> VieNeu (stream).
 
 Chỉ phần micro/VAD/nhận diện nằm ở đây. Pipeline trả lời nằm trong voice_pipeline.py để kiểm thử được.
 Không sửa lõi JARVIS hay bộ nhớ.
