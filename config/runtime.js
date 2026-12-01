@@ -27,6 +27,7 @@ return {
         protocol: env.JARVIS_LLM_PROTOCOL || 'openai-chat-completions',
         toolCalling: env.JARVIS_LLM_TOOL_CALLING !== '0',
         streaming: env.JARVIS_LLM_STREAMING !== '0',
+        vision: env.JARVIS_LLM_VISION === '1',
         contextWindowTokens
     }),
     projectDir: env.JARVIS_PROJECT_DIR || projectDir,

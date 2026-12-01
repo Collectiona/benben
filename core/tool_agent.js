@@ -352,7 +352,7 @@ async function executeAgent(input, history, ctx) {
     try {
         const options={tools:route.tools,temperature:route.kind==='social'||(route.kind==='chat'&&!questionLike(command)&&!summary&&!uncertainObservation&&!apparentAction(command))?PERSONA.conversationTemperature:PERSONA.groundedTemperature,maxTokens:ctx.maxTokens||512,signal:ctx.signal};
         if(!route.tools.length && ctx.onChunk && ctx.chatStream) {
-            reply={content:await ctx.chatStream(messages,{maxTokens:options.maxTokens,onChunk:ctx.onChunk,signal:ctx.signal}),tool_calls:[],finishReason:'stop'};
+            reply={content:await ctx.chatStream(messages,{temperature:options.temperature,maxTokens:options.maxTokens,onChunk:ctx.onChunk,signal:ctx.signal}),tool_calls:[],finishReason:'stop'};
         } else reply=await ctx.chat(messages,options);
     }
     catch(error) { ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool API:',error.message); return 'Không thể kết nối công cụ với model. Chưa thực hiện thao tác nào.'; }

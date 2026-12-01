@@ -22,6 +22,30 @@ test('configured non-streaming profile streams one final visible answer and clam
  const fetch=mock.method(globalThis,'fetch',async(url,opts)=>{requests.push(JSON.parse(opts.body));return new Response(JSON.stringify({choices:[{message:{content:[{type:'text',text:'visible answer'}]},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});});
  try{const text=await createLocalModelAdapter(profile).chatStream([],{maxTokens:9000,onChunk:t=>chunks.push(t)});assert.equal(text,'visible answer');assert.deepEqual(chunks,['visible answer']);assert.equal(requests.length,1);assert.equal(requests[0].stream,undefined);assert.equal(requests[0].max_tokens,512);}finally{fetch.mock.restore();}
 });
+test('streaming sends the same configured temperature as the non-streaming adapter',async()=>{
+ const temperatures=[];const fetch=mock.method(globalThis,'fetch',async(_url,opts)=>{
+  const body=JSON.parse(opts.body);temperatures.push(body.temperature);
+  return body.stream
+   ?new Response(`data: ${JSON.stringify({choices:[{delta:{content:'visible'},finish_reason:'stop'}]})}\n\ndata: [DONE]\n\n`,{status:200})
+   :new Response(JSON.stringify({choices:[{message:{content:'visible'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+ });
+ try{const adapter=createLocalModelAdapter(config);await adapter.chat([],{temperature:0.55});await adapter.chatStream([],{temperature:0.55});assert.deepEqual(temperatures,[0.55,0.55]);}
+ finally{fetch.mock.restore();}
+});
+test('image payloads require an explicit vision capability and pass through unchanged when enabled',async()=>{
+ const message={role:'user',content:[{type:'text',text:'Describe this image.'},{type:'image_url',image_url:{url:'data:image/png;base64,aW1hZ2U='}}]};
+ const fetch=mock.method(globalThis,'fetch',async(_url,opts)=>{
+  const body=JSON.parse(opts.body);assert.deepEqual(body.messages[0].content,message.content);
+  return new Response(JSON.stringify({choices:[{message:{content:'A test image.'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+ });
+ try{
+  const unsupported=createLocalModelAdapter({...config,modelCapabilities:{protocol:'openai-chat-completions',toolCalling:true,streaming:true,vision:false,contextWindowTokens:4096}});
+  await assert.rejects(unsupported.chat([message]),{code:'MODEL_CAPABILITY_UNAVAILABLE'});
+  assert.equal(fetch.mock.callCount(),0);
+  const enabled=createLocalModelAdapter({...config,modelCapabilities:{protocol:'openai-chat-completions',toolCalling:true,streaming:true,vision:true,contextWindowTokens:4096}});
+  assert.equal((await enabled.chat([message])).content,'A test image.');
+ }finally{fetch.mock.restore();}
+});
 test('disabled tool capability rejects before sending a tool request',async()=>{
  const fetch=mock.method(globalThis,'fetch',async()=>{throw Error('must not send');});
  try{await assert.rejects(createLocalModelAdapter({...config,modelCapabilities:{protocol:'openai-chat-completions',toolCalling:false,streaming:true,contextWindowTokens:8192}}).chat([],{tools:[{type:'function',function:{name:'x',parameters:{type:'object',properties:{},required:[]}}}]}),{code:'MODEL_CAPABILITY_UNAVAILABLE'});}finally{fetch.mock.restore();}

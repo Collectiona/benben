@@ -9,6 +9,12 @@ function normalizeMessages(messages) {
         : rest;
 }
 
+function containsImage(messages) {
+    return messages.some(message => Array.isArray(message?.content) && message.content.some(part =>
+        part?.type === 'image_url' || part?.type === 'input_image' || part?.type === 'image'
+    ));
+}
+
 function cleanAnswer(content) {
     if (typeof content !== "string") return "";
 
@@ -75,7 +81,12 @@ function createLocalModelAdapter(CONFIG) {
     const templateKwargs = CONFIG.chatTemplateKwargs || {};
     const requestTemplateOptions = Object.keys(templateKwargs).length ? {chat_template_kwargs:templateKwargs} : {};
     const boundedTokens = requested => Math.min(Math.max(1,Number(requested) || CONFIG.maxTokens),CONFIG.maxTokens || capabilities.contextWindowTokens || 512);
+    function assertInputCapabilities(messages) {
+        if(containsImage(messages)&&capabilities.vision!==true)
+            throw new ModelCapabilityError('Image input is disabled for the configured model profile. No multimodal request was sent.');
+    }
 async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
+    assertInputCapabilities(messages);
     if (tools.length && !capabilities.toolCalling) throw new ModelCapabilityError('Tool calling is disabled for the configured model profile. No tool request was sent.');
     const body = {
         model: CONFIG.model,
@@ -171,10 +182,11 @@ function createThinkFilter() {
 
 // Stream token từ LM Studio. onChunk nhận từng đoạn văn bản hiển thị (đã lọc <think>).
 // signal (AbortSignal) hủy request HTTP tới LM Studio ngay lập tức.
-async function chatStream(messages, { maxTokens = CONFIG.maxTokens, onChunk = null, onDiagnostic = null, signal = undefined } = {}) {
+async function chatStream(messages, { temperature = 0.2, maxTokens = CONFIG.maxTokens, onChunk = null, onDiagnostic = null, signal = undefined } = {}) {
+    assertInputCapabilities(messages);
     const requestedTokens=boundedTokens(maxTokens);
     if (!capabilities.streaming) {
-        const message=await chat(messages,{maxTokens:requestedTokens,signal});
+        const message=await chat(messages,{temperature,maxTokens:requestedTokens,signal});
         if (message.content) onChunk?.(message.content);
         onDiagnostic?.({modelId:message.modelId,requestedTokens,finishReason:message.finishReason,usage:message.usage,reasoningChars:0,eventCount:0,contentChars:message.content.length,fallback:true,streaming:false});
         if (!message.content) throw new ModelOutputError('Configured non-streaming model returned no visible answer.',{modelId:message.modelId,finishReason:message.finishReason});
@@ -186,7 +198,7 @@ async function chatStream(messages, { maxTokens = CONFIG.maxTokens, onChunk = nu
         body: JSON.stringify({
             model: CONFIG.model,
             messages: normalizeMessages(messages),
-            temperature: 0.2,
+            temperature,
             max_tokens: requestedTokens,
             stream: true,
             ...requestTemplateOptions,
