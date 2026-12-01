@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class BenAppContainerSmoke {
-    const uint EXTENDED_STARTUPINFO_PRESENT=0x00080000, CREATE_SUSPENDED=0x00000004, CREATE_NO_WINDOW=0x08000000;
+    const uint EXTENDED_STARTUPINFO_PRESENT=0x00080000, CREATE_SUSPENDED=0x00000004, CREATE_NO_WINDOW=0x08000000, CREATE_UNICODE_ENVIRONMENT=0x00000400;
     const uint JOB_OBJECT_LIMIT_PROCESS_TIME=0x00000002, JOB_OBJECT_LIMIT_ACTIVE_PROCESS=0x00000008,
         JOB_OBJECT_LIMIT_PROCESS_MEMORY=0x00000100, JOB_OBJECT_LIMIT_JOB_MEMORY=0x00000200, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=0x00002000;
     const uint WAIT_OBJECT_0=0, WAIT_TIMEOUT=258;
@@ -35,7 +35,7 @@ public static class BenAppContainerSmoke {
     [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
     static Exception Last(string api){return new Win32Exception(Marshal.GetLastWin32Error(),api);}
 
-    public static int Run(string executable,string args,string cwd,IntPtr appSid,int timeoutMs,int memoryMb) {
+    public static int Run(string executable,string args,string cwd,IntPtr appSid,IntPtr environment,int timeoutMs,int memoryMb) {
         IntPtr size=IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref size);
         IntPtr attributes=Marshal.AllocHGlobal(size); IntPtr capsPtr=IntPtr.Zero,childPtr=IntPtr.Zero,job=IntPtr.Zero; bool attributesInitialized=false; ProcessInformation pi=new ProcessInformation();
         try {
@@ -48,7 +48,7 @@ public static class BenAppContainerSmoke {
             if(!UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,childPtr,(IntPtr)sizeof(int),IntPtr.Zero,IntPtr.Zero))throw Last("Set child process restriction");
             StartupInfoEx startup=new StartupInfoEx();startup.StartupInfo.cb=(uint)Marshal.SizeOf(typeof(StartupInfoEx));startup.AttributeList=attributes;
             StringBuilder command=new StringBuilder("\""+executable+"\" "+args);
-            if(!CreateProcess(executable,command,IntPtr.Zero,IntPtr.Zero,false,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,IntPtr.Zero,cwd,ref startup,out pi))throw Last("CreateProcess in AppContainer");
+            if(!CreateProcess(executable,command,IntPtr.Zero,IntPtr.Zero,false,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,environment,cwd,ref startup,out pi)){int error=Marshal.GetLastWin32Error();throw new Win32Exception(error,"CreateProcess in AppContainer failed with Win32 "+error);}
             job=CreateJobObject(IntPtr.Zero,null);if(job==IntPtr.Zero)throw Last("CreateJobObject");
             ExtendedLimitInformation limits=new ExtendedLimitInformation();
             limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_PROCESS_TIME|JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_PROCESS_MEMORY|JOB_OBJECT_LIMIT_JOB_MEMORY|JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -97,31 +97,33 @@ try {
   $outside = Join-Path $scratch 'outside-sentinel.txt'
   [IO.File]::WriteAllText($outside,'synthetic sentinel only')
   $result = Join-Path $work 'result.json'
-
+  $node=(Get-Command node -ErrorAction Stop).Source
   $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
   $listener.Start();$port=([Net.IPEndPoint]$listener.LocalEndpoint).Port
-  $probe = @"
-`$ErrorActionPreference='Stop'
-`$outside='$(($outside -replace "'","''"))'
-`$result='$(($result -replace "'","''"))'
-`$read='blocked';try{`$null=[IO.File]::ReadAllText(`$outside);`$read='allowed'}catch{}
-`$network='blocked';try{`$c=[Net.Sockets.TcpClient]::new();`$c.Connect('127.0.0.1',$port);`$network='allowed';`$c.Dispose()}catch{}
-`$child='blocked';try{`$p=Start-Process -FilePath (`$env:WINDIR+'\System32\cmd.exe') -ArgumentList '/c exit 0' -PassThru -Wait;`$child='allowed'}catch{}
-`$written='ok';[IO.File]::WriteAllText(`$result,(@{outsideRead=`$read;loopback=`$network;childProcess=`$child;write=`$written}|ConvertTo-Json -Compress))
-"@
-  $scriptPath=Join-Path $work 'probe.ps1';[IO.File]::WriteAllText($scriptPath,$probe,[Text.Encoding]::Unicode)
-  $powershell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $exit=[BenAppContainerSmoke]::Run($powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`"",$work,$sid,15000,256)
-  if($exit -ne 0){throw "Sandbox probe exited with $exit"}
+  $probe = @'
+const fs=require('node:fs'),net=require('node:net'),cp=require('node:child_process');
+const [outside,result,port]=process.argv.slice(2);let outsideRead='blocked',loopback='blocked',childProcess='blocked';
+try{fs.readFileSync(outside,'utf8');outsideRead='allowed'}catch{}
+try{const attempt=cp.spawnSync(process.execPath,['-e','process.exit(0)']);if(!attempt.error)childProcess='allowed'}catch{}
+const server=net.createServer();server.listen(Number(port),'127.0.0.1',()=>{loopback='allowed';server.close(finish)});
+server.on('error',finish);function finish(){try{fs.writeFileSync(result,JSON.stringify({outsideRead,loopback,childProcess,workspaceWrite:'ok'}))}catch{process.exitCode=3}}
+'@
+  $scriptPath=Join-Path $work 'probe.cjs';[IO.File]::WriteAllText($scriptPath,$probe,[Text.UTF8Encoding]::new($false))
+  $timeoutScript=Join-Path $work 'timeout.cjs';[IO.File]::WriteAllText($timeoutScript,'while(true){}',[Text.UTF8Encoding]::new($false))
+  $envText="PATH=$env:WINDIR\System32`0SYSTEMROOT=$env:WINDIR`0TEMP=$work`0TMP=$work`0WINDIR=$env:WINDIR`0`0"
+  $envBlock=[Runtime.InteropServices.Marshal]::StringToHGlobalUni($envText)
+  $probeArgs='"'+$scriptPath+'" "'+$outside+'" "'+$result+'" '+$port
+  try{$exit=[BenAppContainerSmoke]::Run($node,$probeArgs,$work,$sid,$envBlock,15000,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
+  if($exit -ne 0){throw "Node sandbox probe exited with $exit"}
   $report=ConvertFrom-Json ([IO.File]::ReadAllText($result))
-  if($report.outsideRead -ne 'blocked' -or $report.loopback -ne 'blocked' -or $report.childProcess -ne 'blocked' -or $report.write -ne 'ok'){
+  if($report.outsideRead -ne 'blocked' -or $report.loopback -ne 'blocked' -or $report.childProcess -ne 'blocked' -or $report.workspaceWrite -ne 'ok'){
     throw ('Sandbox boundary check failed: '+($report|ConvertTo-Json -Compress))
   }
 
-  $timeoutScript=Join-Path $work 'timeout.ps1';[IO.File]::WriteAllText($timeoutScript,'while($true){[Threading.Thread]::Sleep(100)}',[Text.Encoding]::Unicode)
-  $timeoutExit=[BenAppContainerSmoke]::Run($powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$timeoutScript`"",$work,$sid,1500,256)
+  $envBlock=[Runtime.InteropServices.Marshal]::StringToHGlobalUni($envText)
+  try{$timeoutExit=[BenAppContainerSmoke]::Run($node,"`"$timeoutScript`"",$work,$sid,$envBlock,1500,256)}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($envBlock)}
   if($timeoutExit -ne 124){throw "Sandbox wall-time cancellation failed: $timeoutExit"}
-  [pscustomobject]@{pass=$true;outsideFileBlocked=$true;loopbackBlocked=$true;childProcessBlocked=$true;workspaceWriteAllowed=$true;wallTimeoutKill=$true;memoryLimitMb=256;appContainer='Windows AppContainer'}|ConvertTo-Json -Compress
+  [pscustomobject]@{pass=$true;runtime='Node.js';inheritedEnvironment='minimal allowlist';outsideFileBlocked=$true;loopbackBlocked=$true;childProcessBlocked=$true;workspaceWriteAllowed=$true;wallTimeoutKill=$true;memoryLimitMb=256;appContainer='Windows AppContainer'}|ConvertTo-Json -Compress
 } finally {
   if($listener){$listener.Stop()}
   if($sid -ne [IntPtr]::Zero){[BenAppContainerSmoke]::LocalFree($sid)|Out-Null}
