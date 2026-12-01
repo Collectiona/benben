@@ -21,7 +21,7 @@ if errorlevel 1 (
 )
 
 if not defined JARVIS_LLM_MODEL set "JARVIS_LLM_MODEL=qwen3-4b"
-if /i "%JARVIS_LLM_MODEL%"=="qwen3-4b" if not defined JARVIS_LLM_CHAT_TEMPLATE_KWARGS set "JARVIS_LLM_CHAT_TEMPLATE_KWARGS={""enable_thinking"":false}"
+if /i "%JARVIS_LLM_MODEL%"=="qwen3-4b" if not defined JARVIS_LLM_CHAT_TEMPLATE_KWARGS set "JARVIS_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}"
 if not defined JARVIS_LLM_CONTEXT_TOKENS set "JARVIS_LLM_CONTEXT_TOKENS=8192"
 echo [JARVIS] Checking %JARVIS_LLM_MODEL%...
 
