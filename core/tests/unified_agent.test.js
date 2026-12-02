@@ -43,18 +43,14 @@ const tool=(name,args)=>({role:'assistant',content:'',tool_calls:[call(name,args
 const say=content=>({role:'assistant',content,tool_calls:[]});
 function reset(r){response=r;requests=[];launches.length=0;}
 function files(){const dir=path.join(root,'notes');return fs.existsSync(dir)?fs.readdirSync(dir).map(f=>fs.readFileSync(path.join(dir,f),'utf8')):[];}
-test('actual runAgent and chat share the clock tool across chat and voice',async()=>{
-  reset(tool('get_time',{}));
-  assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],false),/Thời gian hiện tại:/);
-  assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);
+test('direct date and time questions use the authoritative local clock across chat and voice without inference',async()=>{
+  reset(say('a model guess that must never be used for the current date'));
+  for(const voice of [false,true]){
+    const answer=await runAgent('Hôm nay là ngày bao nhiêu?',[],voice);
+    assert.match(answer,/^Thời gian hiện tại: .+\(.+\)\.$/u);
+  }
   assert.equal(launches.length,0);
-  assert.equal(requests.length,2);
-  assert.deepEqual(requests[0].body.tools,requests[1].body.tools.filter(t=>t.function.name!=='clarify_speech'));
-  assert.ok(requests[1].body.tools.some(t=>t.function.name==='clarify_speech') || process.env.JARVIS_ADAPTIVE_SPEECH==='0');
-  assert.deepEqual(requests[0].body.messages.slice(1),requests[1].body.messages.slice(1));
-  assert.equal(requests[0].body.chat_template_kwargs,undefined);
-  assert.equal(requests[0].body.tool_choice,'auto');
-  assert.ok(requests[0].body.tools.some(t=>t.function.name==='get_time'));
+  assert.equal(requests.length,0);
 });
 test('all retired desktop tools are rejected with no side effects',async()=>{
   const before=files();
@@ -129,8 +125,10 @@ test('web agent composes search and fetch, then answers from verified tool resul
  assert.ok(seen[2].messages.some(m=>m.role==='tool'&&m.content.includes('verified value is 42')));
  assert.deepEqual(evidence.map(x=>({tool:x.tool,category:x.category,readOnly:x.readOnly})),[{tool:'web_search',category:'web',readOnly:true},{tool:'web_fetch',category:'web',readOnly:true}]);
 });
-test('clock uses actual local tool result and no second inference',async()=>{
-  reset(tool('get_time',{}));assert.match(await runAgent('Hôm nay là ngày bao nhiêu?',[],true),/Thời gian hiện tại:/);assert.equal(requests.length,1);
+test('clock uses actual local tool result with zero inference calls',async()=>{
+  let executions=0;const context={wantsTime:true,checkAbort:s=>s?.throwIfAborted(),getTime:()=>{executions++;return {time:'12:00',timezone:'test'};},chat:async()=>{throw Error('clock questions do not call the model');}};
+  assert.match(await runToolAgent('Hôm nay là ngày bao nhiêu?',[],context),/12:00/);
+  assert.equal(executions,1);
 });
 test('unified read-only tool result is passed back to model without tool access',async()=>{
   const calls=[];const context={checkAbort:s=>s?.throwIfAborted(),readFile:async()=> 'DATA_TEST',chat:async(messages,opts)=>{calls.push({messages,opts});return calls.length===1?tool('read_text_file',{path:'a.txt'}):say('Nội dung: DATA_TEST');}};

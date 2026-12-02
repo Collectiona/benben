@@ -1,4 +1,6 @@
 faster-whisper>=1.1,<2
+# faster-whisper 1.2.1 passes av.open(metadata_errors=...), removed in PyAV 19.
+av>=11,<19
 sounddevice>=0.5,<1
 numpy>=1.26,<3
 pyttsx3>=2.98,<3

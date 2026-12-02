@@ -288,6 +288,16 @@ async function executeAgent(input, history, ctx) {
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
     ctx.checkAbort(ctx.signal);
+    // The local clock is authoritative and read-only. Avoid asking the model
+    // to decide whether to call it for a direct date/time question.
+    if(ctx.wantsTime===true&&typeof ctx.getTime==='function'&&!prohibitedIntent(command)&&!apparentAction(command)){
+        const result=await ctx.getTime();
+        ctx.checkAbort(ctx.signal);
+        if(typeof result?.time!=='string'||!result.time.trim()||typeof result?.timezone!=='string'||!result.timezone.trim())
+            return 'Tôi chưa đọc được thời gian hiện tại của máy.';
+        console.log('[TOOL EXECUTE] get_time');
+        return 'Thời gian hiện tại: '+result.time+' ('+result.timezone+').';
+    }
     // Explicit observation routes are read-only, schema-validated and registered
     // by plugins. Do not put their schemas in unrelated model requests.
     const observationCommand=ctx.voice?command.replace(/^(?:ben|jarvis)[,，:\s]+/iu,'').trim():command;
