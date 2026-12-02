@@ -74,8 +74,13 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
       if(!Number.isFinite(duration)||duration<=0||duration>maxVideoSeconds)throw new RangeError('Video duration is outside the configured limit.');
       const hasAudio=Array.isArray(info.streams)&&info.streams.some(s=>s.codec_type==='audio');
       const count=Math.min(maxFrames,Math.max(Math.min(3,maxFrames),Math.ceil(duration/30)));
-      const interval=duration/count;
-      const sampleTimes=Array.from({length:count},(_,i)=>Math.min(duration-0.001,i*interval));
+      const videoStream=info.streams?.find(s=>s.codec_type==='video');
+      const parseRate=value=>{const [numerator,denominator]=String(value||'').split('/').map(Number);return Number.isFinite(numerator)&&Number.isFinite(denominator)&&denominator>0?numerator/denominator:NaN;};
+      const frameRate=[videoStream?.avg_frame_rate,videoStream?.r_frame_rate].map(parseRate).find(rate=>Number.isFinite(rate)&&rate>0);
+      const tailPadding=frameRate?Math.min(duration*0.1,2/frameRate):Math.min(0.1,duration*0.01);
+      const sampleEnd=Math.max(0,duration-tailPadding);
+      const interval=count>1?sampleEnd/(count-1):sampleEnd;
+      const sampleTimes=Array.from({length:count},(_,i)=>Number(Math.min(sampleEnd,i*interval).toFixed(3)));
       const vf=`scale='min(${maxDimension},iw)':-2`;
       stageStarted=performance.now();
       const extractionDeadline=Date.now()+timeoutMs;

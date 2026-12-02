@@ -26,7 +26,7 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
   let sent,transcribed=false,frameNo=0;const seekTimes=[];
   const run=async (exe,args)=>{
-    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video'},{codec_type:'audio'}]})};
+    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video',avg_frame_rate:'30/1'},{codec_type:'audio'}]})};
     if(args.includes('-map')&&args.includes('0:a:0')){await fs.writeFile(args.at(-1),Buffer.from('wav'));return {stdout:''};}
     const seek=args.indexOf('-ss');if(seek>=0)seekTimes.push(Number(args[seek+1]));
     const output=args.at(-1);
@@ -42,8 +42,8 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.equal(transcribed,true);
   assert.equal(frameNo,3);
   assert.equal(result.frames.length,3);
-  assert.deepEqual(seekTimes,[0,21.75,43.5]);
-  assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,21.75,43.5]);
+  assert.deepEqual(seekTimes,[0,32.592,65.183]);
+  assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
   assert.match(sent[1].content[0].text,/sparse samples/i);
   assert.match(sent[1].content[0].text,/4.10-4.80s The speaker says begin/);
   assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);
