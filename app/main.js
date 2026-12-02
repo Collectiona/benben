@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const msg = $('messages'), form = $('form'), input = $('input'), send = $('send'), status = $('status');
+const msg = $('messages'), form = $('form'), input = $('input'), mediaInput=$('media'), send = $('send'), status = $('status');
 let activeRequest = null;
 const taskLink=document.createElement('a');taskLink.href='/tasks.html';taskLink.textContent='Tác vụ nền';taskLink.style.cssText='color:#6bc8e6;font-size:13px;margin-left:12px';document.querySelector('header').append(taskLink);
 
@@ -40,21 +40,25 @@ send.addEventListener('click', event => {
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const text = input.value.trim();
-  if (!text) return;
+  const file=mediaInput?.files?.[0]||null;
+  if (!text&&!file) return;
   // Pressing Enter while a turn is active sends the new turn at interactive
   // priority; the server cancels the previous request before dispatching it.
   if (activeRequest) activeRequest.abort();
-  add('Cậu chủ', text, true);
+  const question=text||'Hãy mô tả tệp media đính kèm.';
+  add('Cậu chủ', file?`${question}\n[Tệp đính kèm: ${file.name}]`:question, true);
   input.value = '';
+  if(mediaInput)mediaInput.value='';
   const waiting = add('JARVIS', 'Đang xử lý...');
   const output = waiting.lastChild;
   const controller = new AbortController();
   activeRequest = controller;
   send.textContent = 'Hủy';
   try {
-    const response = await fetch('/api/chat-stream', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({message:text}), signal:controller.signal
+    const endpoint=file?`/api/media-stream?question=${encodeURIComponent(question)}`:'/api/chat-stream';
+    const response = await fetch(endpoint, {
+      method:'POST', headers:{'Content-Type':file?.type||'application/json'},
+      body:file||JSON.stringify({message:question}), signal:controller.signal
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));

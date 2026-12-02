@@ -10,6 +10,15 @@ test('bridge carries stream intent through the local core protocol and cancels t
  assert.equal(b.cancel(job.id),true);await assert.rejects(job.promise,{code:'CANCELLED'});
  assert.match(writes[1],/^@@CANCEL@@ /);
 });
+test('bridge carries bounded media descriptors through the same cancellable request lane',async()=>{
+ const writes=[];const b=new Bridge();b.ready=true;b.child={stdin:{write:value=>writes.push(value)}};
+ const job=b.submitMedia({path:'C:\\Temp\\ben-media-uploads\\upload-1\\input.media',mimeType:'image/png',question:'Describe this holdout.',onChunk:()=>{}});
+ const frame=JSON.parse(writes[0].replace(/^@@MEDIA@@ /,''));
+ assert.deepEqual(frame,{id:job.id,question:'Describe this holdout.',path:'C:\\Temp\\ben-media-uploads\\upload-1\\input.media',mimeType:'image/png',stream:true});
+ assert.equal(job.timeoutMs,300000);
+ assert.equal(b.cancel(job.id),true);await assert.rejects(job.promise,{code:'CANCELLED'});
+ assert.match(writes[1],/^@@CANCEL@@ /);
+});
 test('bridge marks background web work and stores only bounded read evidence for it',async()=>{
  const writes=[];const b=new Bridge();b.ready=true;b.child={stdin:{write:value=>writes.push(value)}};
  const job=b.submit({text:'Search the web for an official article',priority:'background',background:true});

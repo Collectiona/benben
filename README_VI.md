@@ -11,6 +11,14 @@ BEN chạy Agent Core trên máy Windows và gửi suy luận tới LM Studio qu
 
 `JARVIS_LLM_MODEL` đổi model ID mà không sửa Core. Model phải được LM Studio nạp và tương thích giao thức OpenAI Chat Completions. Tham số riêng của chat template đặt bằng `JARVIS_LLM_CHAT_TEMPLATE_KWARGS` dạng JSON; launcher chỉ đặt `enable_thinking:false` cho model mặc định Qwen3-4B. Có thể khai báo `JARVIS_LLM_CONTEXT_TOKENS`, `JARVIS_LLM_MAX_TOKENS`, `JARVIS_LLM_TOOL_CALLING=0` hoặc `JARVIS_LLM_STREAMING=0`; đây là cấu hình năng lực, không phải phép đo tự động khả năng model. Adapter kiểm tra lại hành vi bằng smoke test trước khi đổi model vận hành. Giao thức khác OpenAI Chat Completions cần adapter tương ứng; không đổi giao thức chỉ bằng model ID. `JARVIS_AGENT_MAX_STEPS` đặt giới hạn số bước đọc liên tiếp (mặc định 3, tối đa 8). `JARVIS_AUTO_EXTRACT=0` tắt đề xuất tự trích xuất bộ nhớ; mặc định vẫn bật.
 
+## Phân tích ảnh và video local
+
+- BEN Chat hỗ trợ đính kèm JPEG, PNG, WebP, MP4, WebM, MOV và MKV; route upload chỉ nhận cùng origin loopback, giới hạn 20 MiB/ảnh và 32 MiB/video, và xóa bản upload tạm sau lượt xử lý.
+- Model chat vẫn là Qwen3-4B. Vision runtime tự tìm model LM Studio khai báo capability `vision`; có thể ghim ID bằng `JARVIS_VISION_MODEL` và đặt context bằng `JARVIS_VISION_CONTEXT_TOKENS` (mặc định 4096). Runtime chỉ nạp VLM khi cần và chỉ unload instance do chính BEN tạo. Model đã được chủ sở hữu nạp sẵn sẽ không bị unload.
+- Khi model công bố reasoning option `off`, BEN dùng LM Studio native v1 streaming adapter; nếu không, dùng adapter OpenAI-compatible hiện có. Cả hai đường chỉ chuyển nội dung trả lời hiển thị; reasoning và tool-call event không phát ra Chat/Voice. Adapter native chỉ kết nối loopback.
+- Video được lấy tối đa 12 khung hình thưa, mỗi khung tối đa 640 px. BEN nêu rõ khoảng lấy mẫu và timestamp gần đúng; đây không phải xem liên tục từng frame. Nếu video có audio, offline STT cần Python environment có các gói trong `voice/requirements.txt` cùng model Whisper đã có trong cache. Đặt `JARVIS_STT_PYTHON` nếu Python đó không nằm ở `.venv\Scripts\python.exe`; helper đặt chế độ offline và không tải model. Video có lời thoại có thể mất vài chục giây trên CPU hiện tại.
+- Không cần sửa `START_JARVIS.bat`: launcher chỉ nạp Qwen. VLM chỉ được nạp theo yêu cầu; nếu LM Studio không công bố model vision local, BEN từ chối phân tích media thay vì gửi ra ngoài.
+
 ## Luồng Agent và quyền hạn
 
 - Agent Core phân loại yêu cầu, khám phá tool đã đăng ký, kiểm tra schema/quyền, thực thi và đưa kết quả đã xác minh trở lại model. Tool không được cấp quyền chỉ vì model đề xuất.

@@ -3,11 +3,15 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const {Transform}=require('node:stream');
+const {pipeline}=require('node:stream/promises');
 const Bridge = require("../core/bridge");
 const {createPersistentTaskManager}=require('../core/persistent_task_manager');
 const {requestedWeb,prohibitedIntent}=require('../core/tool_agent');
 const port = Number(process.env.JARVIS_PORT || 3876);
 const host = "127.0.0.1"; // Không bao giờ bind 0.0.0.0 mặc định
+const mediaRoot=path.resolve(process.env.JARVIS_MEDIA_TEMP_ROOT||path.join(os.tmpdir(),'ben-media-uploads'));
+fs.mkdirSync(mediaRoot,{recursive:true});
 const bridge = new Bridge();
 bridge.start();
 const taskManager=createPersistentTaskManager({bridge,stateDir:process.env.JARVIS_TASK_STATE_DIR||path.join(process.env.LOCALAPPDATA||os.homedir(),'BEN','action_tasks'),authorize:text=>requestedWeb(text)&&!prohibitedIntent(text)});
@@ -130,6 +134,39 @@ function handleChatStream(req,res) {
   });
 }
 
+async function handleMediaStream(req,res,url){
+  const mimeType=String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+  const image=mimeType.startsWith('image/');
+  const allowed=new Set(['image/jpeg','image/png','image/webp','video/mp4','video/webm','video/quicktime','video/x-matroska']);
+  if(!allowed.has(mimeType)){req.resume();return json(res,415,{error:'Định dạng media chưa được hỗ trợ.'});}
+  if(req.headers.origin!==`http://${host}:${port}`){req.resume();return json(res,403,{error:'Media analysis requires the local BEN web origin.'});}
+  const question=(url.searchParams.get('question')||'').trim();
+  if(!question||question.length>4000){req.resume();return json(res,400,{error:'Câu hỏi media không hợp lệ.'});}
+  const limit=image?20*1024*1024:32*1024*1024;
+  const contentLength=Number(req.headers['content-length']);
+  if(Number.isFinite(contentLength)&&contentLength>limit){req.resume();return json(res,413,{error:'Tệp vượt giới hạn dung lượng.'});}
+  let directory;
+  try{
+    directory=await fs.promises.mkdtemp(path.join(mediaRoot,'upload-'));
+    const mediaPath=path.join(directory,'input.media');let bytes=0;
+    const guard=new Transform({transform(chunk,_encoding,callback){bytes+=chunk.length;callback(bytes>limit?Object.assign(new RangeError('Media upload exceeds its size limit.'),{code:'MEDIA_TOO_LARGE'}):null,chunk);}});
+    await pipeline(req,guard,fs.createWriteStream(mediaPath,{flags:'wx',mode:0o600}));
+    if(bytes<1)throw Object.assign(new Error('Empty media upload.'),{code:'EMPTY_MEDIA'});
+    res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    const send=obj=>{if(!res.writableEnded&&!res.destroyed)res.write(JSON.stringify(obj)+'\n');};
+    let job,finished=false;
+    try{job=bridge.submitMedia({path:mediaPath,mimeType,question,onChunk:text=>send({type:'chunk',text}),priority:'normal'});}
+    catch(error){send({type:'error',message:error.message});return res.end();}
+    res.on('close',()=>{if(!finished)bridge.cancel(job.id);});
+    send({type:'start',id:job.id});
+    try{const answer=await job.promise;finished=true;send({type:'done',answer});res.end();}
+    catch(error){finished=true;if(error.code!=='CANCELLED')send({type:'error',message:error.message});res.end();}
+  }catch(error){
+    if(!res.headersSent)json(res,error.code==='MEDIA_TOO_LARGE'?413:error.code==='EMPTY_MEDIA'?400:500,{error:error.code==='MEDIA_TOO_LARGE'?'Tệp vượt giới hạn dung lượng.':error.code==='EMPTY_MEDIA'?'Tệp tải lên rỗng.':'Không thể nhận tệp media an toàn.'});
+    else if(!res.writableEnded){res.write(JSON.stringify({type:'error',message:'Không thể xử lý media.'})+'\n');res.end();}
+  }finally{if(directory)await fs.promises.rm(directory,{recursive:true,force:true}).catch(()=>{});}
+}
+
 function handler(req, res) {
   const url = new URL(req.url, "http://localhost");
   if(req.method==="GET" && url.pathname==="/api/voice-turns") return json(res,200,{turns:voiceTurns});
@@ -166,6 +203,7 @@ function handler(req, res) {
   }
   if (req.method === "POST" && url.pathname === "/api/voice-stream") return handleVoiceStream(req, res);
   if (req.method === "POST" && url.pathname === "/api/chat-stream") return handleChatStream(req,res);
+  if (req.method === "POST" && url.pathname === "/api/media-stream") return handleMediaStream(req,res,url);
   if (req.method === "POST" && url.pathname === "/api/chat") {
     return readBody(req, res, async (body) => {
       const parsed = parseMessage(body);

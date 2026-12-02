@@ -20,6 +20,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
+const {execFile} = require('node:child_process');
+const {promisify} = require('node:util');
 const crypto = require("node:crypto");
 const readline = require("node:readline/promises");
 const { LineQueue } = require("./core/line_queue");
@@ -368,6 +371,21 @@ const baseModelAdapter = require("./adapters/local_model").createLocalModelAdapt
 const modelScheduler = require("./core/model_scheduler").createModelScheduler(baseModelAdapter);
 const {chat, chatStream, embedTexts} = modelScheduler;
 const {ModelOutputError, createThinkFilter} = baseModelAdapter;
+const visionRuntime=require('./core/vision_runtime').createVisionRuntime({
+    config:CONFIG,
+    modelKey:CONFIG.visionModel,
+    contextLength:CONFIG.visionContextTokens,
+    schedule:(callback,options)=>modelScheduler.schedule(callback,options),
+    transcribeAudio:async({path:audioPath,signal})=>{
+        const python=process.env.JARVIS_STT_PYTHON||path.join(__dirname,'.venv','Scripts','python.exe');
+        const run=promisify(execFile);
+        const {stdout}=await run(python,[path.join(__dirname,'voice','transcribe_media.py'),audioPath],{
+            windowsHide:true,timeout:180000,maxBuffer:2*1024*1024,signal,
+            env:{...process.env,JARVIS_VOICE_OFFLINE:'1',HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',JARVIS_STT_DEVICE:'cpu',JARVIS_STT_COMPUTE_TYPE:'int8'}
+        });
+        return JSON.parse(stdout.trim());
+    }
+});
 
 // ========================================
 // VECTOR CACHE (có thể xóa và tái tạo bất cứ lúc nào)
@@ -613,6 +631,17 @@ function handleControlLine(line) {
 
 function parseRequestLine(raw) {
     const line = String(raw).trim();
+    if(line.startsWith("@@MEDIA@@ ")){
+        try{
+            const o=JSON.parse(line.slice(10));
+            const question=typeof o.question==='string'?o.question.trim():'';
+            const mediaPath=typeof o.path==='string'?o.path:'';
+            const mimeType=typeof o.mimeType==='string'?o.mimeType.toLowerCase():'';
+            if(!question||question.length>4000||!mediaPath||mediaPath.length>2048||!mimeType)
+                return {id:o.id?String(o.id):null,text:'',error:'Yêu cầu media không hợp lệ'};
+            return {id:o.id?String(o.id):null,text:question,mediaPath,mimeType,voice:false,stream:o.stream===true};
+        }catch{return {id:null,text:'',error:'Yêu cầu media không đúng định dạng JSON'};}
+    }
     if (line.startsWith("@@REQ@@ ")) {
         try {
             const o = JSON.parse(line.slice(8));
@@ -687,6 +716,24 @@ async function handleRequest(req, history) {
 
 async function processInput(req, signal, history) {
     let input = req.text;
+    if(req.mediaPath){
+        if(process.env.JARVIS_PROTOCOL!=='1'||req.voice||req.background)throw new Error('Media analysis is available only through the local streaming API.');
+        const allowedTypes=new Set(['image/jpeg','image/png','image/webp','video/mp4','video/webm','video/quicktime','video/x-matroska']);
+        if(!allowedTypes.has(req.mimeType))throw new Error('Unsupported media type.');
+        const root=path.resolve(process.env.JARVIS_MEDIA_TEMP_ROOT||path.join(os.tmpdir(),'ben-media-uploads'));
+        const target=path.resolve(req.mediaPath),relative=path.relative(root,target);
+        if(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('Media path is outside the temporary upload area.');
+        const stat=fs.lstatSync(target);
+        const maxBytes=req.mimeType.startsWith('image/')?20*1024*1024:32*1024*1024;
+        if(!stat.isFile()||stat.isSymbolicLink()||stat.size<1||stat.size>maxBytes)throw new Error('Media file is outside the configured size limit.');
+        const realRoot=fs.realpathSync(root),realTarget=fs.realpathSync(target),realRelative=path.relative(realRoot,realTarget);
+        if(realRelative==='..'||realRelative.startsWith('..'+path.sep)||path.isAbsolute(realRelative))throw new Error('Media file resolves outside the temporary upload area.');
+        const onChunk=req.stream?(text)=>{if(!signal.aborted)console.log('@@JARVIS_CHUNK@@ '+JSON.stringify({id:req.id,text:String(text)}));}:undefined;
+        const result=await visionRuntime.analyze({buffer:await fs.promises.readFile(target),mimeType:req.mimeType,question:input,signal,onChunk,onTiming:metrics=>console.log('[MEDIA TIMING] '+JSON.stringify(metrics))});
+        throwIfAborted(signal);
+        jarvisReply(result.text);
+        return;
+    }
     if(req.background){
         const answer=await runAgent(input,[],false,null,signal,false,true,item=>{
             if(process.env.JARVIS_PROTOCOL==='1')console.log('@@JARVIS_EVIDENCE@@ '+JSON.stringify({id:req.id,item}));

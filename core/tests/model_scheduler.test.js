@@ -72,3 +72,23 @@ test('caller cancellation wins when an active adapter resolves after ignoring ab
  release();await assert.rejects(result,/cancelled active/);
  assert.deepEqual(scheduler.status(),{busy:false,queued:0,activePriority:null});
 });
+
+test('scheduled non-chat model work shares the inference lane and yields to interactive chat',async()=>{
+ let backgroundStarted;const started=new Promise(resolve=>{backgroundStarted=resolve;});
+ const order=[];let attempts=0;
+ const scheduler=createModelScheduler({
+  chat:async(messages)=>{order.push(messages[0].content);return {content:'chat'};},
+  chatStream:async()=>'',embedTexts:async()=>[]
+ });
+ const background=scheduler.schedule(async({signal})=>{
+  order.push('media');
+  if(attempts++===0){backgroundStarted();await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));}
+  return 'media complete';
+ },{priority:'background'});
+ await started;
+ const interactive=scheduler.chat([{role:'user',content:'interactive'}]);
+ assert.deepEqual(await interactive,{content:'chat'});
+ assert.equal(await background,'media complete');
+ assert.deepEqual(order,['media','interactive','media']);
+ assert.deepEqual(scheduler.status(),{busy:false,queued:0,activePriority:null});
+});

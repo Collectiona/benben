@@ -70,6 +70,9 @@ function createModelScheduler(adapter){
                 }else if(task.method==='chatStream'){
                     const [messages,options={}]=task.args;
                     operation=adapter.chatStream(messages,{...options,signal});
+                }else if(task.method==='task'){
+                    const [callback]=task.args;
+                    operation=callback({signal});
                 }else{
                     const [texts,prefix,options={}]=task.args;
                     operation=adapter.embedTexts(texts,prefix,{...options,signal});
@@ -97,6 +100,10 @@ function createModelScheduler(adapter){
         chat:(messages,options={})=>run('chat',[messages,options],options.signal),
         chatStream:(messages,options={})=>run('chatStream',[messages,options],options.signal),
         embedTexts:(texts,prefix,options={})=>run('embedTexts',[texts,prefix,options],options.signal),
+        schedule:(callback,{signal,priority='normal'}={})=>{
+            if(typeof callback!=='function'||!Object.hasOwn(PRIORITY,priority))throw Error('Invalid scheduled model task');
+            return context.run(priority,()=>run('task',[callback],signal));
+        },
         withPriority:(priority,fn)=>{
             if(!Object.hasOwn(PRIORITY,priority)||typeof fn!=='function')throw Error('Invalid model priority scope');
             return context.run(priority,fn);

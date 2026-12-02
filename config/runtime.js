@@ -21,6 +21,8 @@ return {
     chatUrl: env.JARVIS_LM_CHAT_URL || "http://127.0.0.1:1234/v1/chat/completions",
     embeddingsUrl: env.JARVIS_LM_EMBED_URL || "http://127.0.0.1:1234/v1/embeddings",
     model: env.JARVIS_LLM_MODEL || "qwen3-4b",
+    visionModel: env.JARVIS_VISION_MODEL || "",
+    visionContextTokens: positiveInt(env.JARVIS_VISION_CONTEXT_TOKENS,4096),
     embeddingModel: env.JARVIS_EMBED_MODEL || "text-embedding-nomic-embed-text-v1.5",
     chatTemplateKwargs,
     modelCapabilities: Object.freeze({

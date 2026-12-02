@@ -97,7 +97,7 @@ class Bridge extends EventEmitter {
     }
     const m = /^@@JARVIS_(CHUNK|REPLY|DONE|NOTICE|EVIDENCE)@@ ?(.*)$/.exec(line);
     if (!m) {
-      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK)\]/.test(line)) {
+      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK|MEDIA TIMING)\]/.test(line)) {
         console.log(line);
       }
       return;
@@ -157,7 +157,7 @@ class Bridge extends EventEmitter {
     }
   }
 
-  submit({ text, voice = false, stream = false, onChunk = null, priority = "normal", interrupt = false, background = false }) {
+  submit({ text, voice = false, stream = false, onChunk = null, priority = "normal", interrupt = false, background = false, media = null, timeoutMs = this.idleMs }) {
     let resolve;
     let reject;
     const promise = new Promise((res, rej) => {
@@ -170,6 +170,8 @@ class Bridge extends EventEmitter {
       voice: !!voice,
       stream: !!stream || !!voice,
       background: !!background,
+      media: media && typeof media.path==='string' && typeof media.mimeType==='string' ? {path:media.path,mimeType:media.mimeType} : null,
+      timeoutMs:Number.isSafeInteger(timeoutMs)?Math.min(600000,Math.max(1000,timeoutMs)):this.idleMs,
       priority: Object.hasOwn(REQUEST_PRIORITY, priority) ? REQUEST_PRIORITY[priority] : REQUEST_PRIORITY.normal,
       onChunk,
       replies: [],
@@ -222,6 +224,12 @@ class Bridge extends EventEmitter {
     return this.submit({ text, voice: true, onChunk }).promise;
   }
 
+  submitMedia({path,mimeType,question,onChunk=null,priority='normal',interrupt=false}) {
+    if(typeof path!=='string'||!path||typeof mimeType!=='string'||!mimeType||typeof question!=='string'||!question.trim())
+      throw new TypeError('Invalid media request.');
+    return this.submit({text:question,stream:true,onChunk,priority,interrupt,media:{path,mimeType},timeoutMs:300000});
+  }
+
   pump() {
     if (!this.ready || !this.child || this.inFlight) return;
     const job = this.queue.shift();
@@ -231,7 +239,10 @@ class Bridge extends EventEmitter {
     this.inFlight = job;
     this.armTimer(job);
     try {
-      this.child.stdin.write("@@REQ@@ " + JSON.stringify({ id: job.id, text: job.text, voice: job.voice, stream: job.stream, ...(job.background?{background:true}:{}) }) + "\n");
+      const payload=job.media
+        ? {id:job.id,question:job.text,path:job.media.path,mimeType:job.media.mimeType,stream:job.stream}
+        : { id: job.id, text: job.text, voice: job.voice, stream: job.stream, ...(job.background?{background:true}:{}) };
+      this.child.stdin.write((job.media?"@@MEDIA@@ ":"@@REQ@@ ") + JSON.stringify(payload) + "\n");
     } catch (e) {
       this.jobs.delete(job.id);
       clearTimeout(job.timer);
@@ -247,9 +258,9 @@ class Bridge extends EventEmitter {
       this.jobs.delete(job.id);
       if (this.inFlight === job) this.inFlight = null;
       this.sendCancel(job.id);
-      job.reject(new Error(`Quá ${Math.round(this.idleMs / 1000)} giây không có phản hồi từ JARVIS core. Kiểm tra LM Studio.`));
+      job.reject(new Error(`Quá ${Math.round(job.timeoutMs / 1000)} giây không có phản hồi từ JARVIS core. Kiểm tra LM Studio.`));
       this.pump();
-    }, this.idleMs);
+    }, job.timeoutMs);
   }
 
   sendCancel(id) {

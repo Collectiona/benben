@@ -5,6 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
+const {performance}=require('node:perf_hooks');
 const execFileAsync=promisify(execFile);
 
 const IMAGE_TYPES=new Set(['image/jpeg','image/png','image/webp']);
@@ -53,17 +54,21 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
   }
   async function analyzeImage({buffer,mimeType,question='Describe the image.',signal,onChunk}={}){
     const media=validMedia(buffer,mimeType,IMAGE_TYPES,maxImageBytes);
+    const started=performance.now();
     const text=await ask([{role:'system',content:IMAGE_PROMPT},{role:'user',content:[{type:'text',text:String(question).slice(0,4000)},imagePart(media.buffer,media.mimeType)]}],{signal,onChunk});
-    return {text,modality:'image'};
+    return {text,modality:'image',timings:{modelMs:Math.round(performance.now()-started)}};
   }
   async function analyzeVideo({buffer,mimeType='video/mp4',question='Summarize the events and their approximate timestamps.',signal,onChunk}={}){
     const media=validMedia(buffer,mimeType,VIDEO_TYPES,maxVideoBytes);
+    const started=performance.now(),timings={ffprobeMs:0,frameExtractMs:0,audioExtractMs:0,transcriptionMs:0,modelMs:0};
     if(signal?.aborted)throw signal.reason||new Error('Cancelled');
     const dir=await fs.mkdtemp(path.join(tempRoot,'ben-media-'));
     const input=path.join(dir,'input.media');
     try{
       await fs.writeFile(input,media.buffer,{flag:'wx',mode:0o600});
+      let stageStarted=performance.now();
       const probe=await run(ffprobe,['-v','error','-show_entries','format=duration:stream=codec_type','-of','json',input],{windowsHide:true,timeout:15000,maxBuffer:1024*1024,shell:false,signal});
+      timings.ffprobeMs=Math.round(performance.now()-stageStarted);
       const info=JSON.parse(probe.stdout);
       const duration=Number(info?.format?.duration);
       if(!Number.isFinite(duration)||duration<=0||duration>maxVideoSeconds)throw new RangeError('Video duration is outside the configured limit.');
@@ -72,7 +77,9 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
       const interval=duration/count;
       const framePattern=path.join(dir,'frame-%03d.jpg');
       const vf=`fps=1/${interval.toFixed(3)},scale='min(${maxDimension},iw)':-2`;
+      stageStarted=performance.now();
       await run(ffmpeg,['-hide_banner','-loglevel','error','-nostdin','-i',input,'-map','0:v:0','-vf',vf,'-frames:v',String(count),'-q:v','6','-y',framePattern],{windowsHide:true,timeout:timeoutMs,maxBuffer:2*1024*1024,shell:false,signal});
+      timings.frameExtractMs=Math.round(performance.now()-stageStarted);
       const names=(await fs.readdir(dir)).filter(n=>/^frame-\d+\.jpg$/i.test(n)).sort();
       if(!names.length||names.length>maxFrames)throw new Error('Video frame extraction produced no bounded frame set.');
       const frames=[];
@@ -85,14 +92,21 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
       let transcript='';
       if(hasAudio&&typeof transcribeAudio==='function'){
         const wav=path.join(dir,'audio.wav');
+        stageStarted=performance.now();
         await run(ffmpeg,['-hide_banner','-loglevel','error','-nostdin','-i',input,'-map','0:a:0','-vn','-ac','1','-ar','16000','-t',String(maxVideoSeconds),'-y',wav],{windowsHide:true,timeout:timeoutMs,maxBuffer:2*1024*1024,shell:false,signal});
+        timings.audioExtractMs=Math.round(performance.now()-stageStarted);
+        stageStarted=performance.now();
         const result=await transcribeAudio({path:wav,durationSeconds:duration,signal});
+        timings.transcriptionMs=Math.round(performance.now()-stageStarted);
         transcript=normalizeTranscript(result);
       }
       const text=[String(question).slice(0,4000),`Video duration: ${duration.toFixed(2)} seconds. Frame sampling: ${frames.length} frames at approximately ${interval.toFixed(2)} second intervals.`,hasAudio?(transcript?`Offline audio transcript (may contain recognition errors):\n${transcript}`:'Audio track present; no offline transcription adapter is configured, so audio was not analyzed.'):'No audio track was detected.','Frames below are sparse samples; timestamps are approximate.'].join('\n\n');
       const content=[{type:'text',text},...frames.flatMap(f=>[{type:'text',text:`Frame at approximately ${f.seconds.toFixed(2)} seconds:`},imagePart(f.bytes,'image/jpeg')])];
+      stageStarted=performance.now();
       const answer=await ask([{role:'system',content:VIDEO_PROMPT},{role:'user',content}],{signal,onChunk});
-      return {text:answer,modality:'video',durationSeconds:duration,frames:frames.map(f=>({seconds:f.seconds})),audio:{present:hasAudio,transcribed:!!transcript},coverage:'sparse-samples'};
+      timings.modelMs=Math.round(performance.now()-stageStarted);
+      timings.totalMs=Math.round(performance.now()-started);
+      return {text:answer,modality:'video',durationSeconds:duration,frames:frames.map(f=>({seconds:f.seconds})),audio:{present:hasAudio,transcribed:!!transcript},coverage:'sparse-samples',timings};
     }finally{
       await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
     }
