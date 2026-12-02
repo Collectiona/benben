@@ -26,7 +26,7 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
   let sent,transcribed=false,frameNo=0;const seekTimes=[];
   const run=async (exe,args)=>{
-    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video',avg_frame_rate:'30/1'},{codec_type:'audio'}]})};
+    if(exe==='ffprobe'){assert.ok(args.some(x=>x.includes('avg_frame_rate'))&&args.some(x=>x.includes('r_frame_rate')));return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video',avg_frame_rate:'30/1'},{codec_type:'audio'}]})};}
     if(args.includes('-map')&&args.includes('0:a:0')){await fs.writeFile(args.at(-1),Buffer.from('wav'));return {stdout:''};}
     const seek=args.indexOf('-ss');if(seek>=0)seekTimes.push(Number(args[seek+1]));
     const output=args.at(-1);
@@ -44,11 +44,29 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.equal(result.frames.length,3);
   assert.deepEqual(seekTimes,[0,32.592,65.183]);
   assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
+  assert.match(sent[0].content,/Transcript segment times are coarse evidence/);
+  assert.match(sent[0].content,/do not claim silence inside an interval that overlaps a supplied segment/);
   assert.match(sent[1].content[0].text,/sparse samples/i);
   assert.match(sent[1].content[0].text,/automatic transcript is supplied after the sampled frames/i);
   assert.match(sent[1].content.at(-1).text,/automatic and possibly inaccurate; not a verified transcript/i);
   assert.match(sent[1].content.at(-1).text,/4.10-4.80s The speaker says begin/);
   assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);
+  assert.equal((await fs.readdir(tempRoot)).length,0);
+});
+
+test('video tail sampling keeps a safe margin when ffprobe cannot report frame rate',async t=>{
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-rate-fallback-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
+  const seeks=[];
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,run:async(exe,args)=>{
+    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'8'},streams:[{codec_type:'video'}]})};
+    seeks.push(Number(args[args.indexOf('-ss')+1]));
+    await fs.writeFile(args.at(-1),Buffer.from(`frame-${seeks.length}`));
+    return {stdout:''};
+  },chat:async()=>({content:'A synthetic clip.'})});
+  const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4'});
+  assert.deepEqual(seeks,[0,3.6,7.2]);
+  assert.equal(result.frames.at(-1).seconds,7.2);
   assert.equal((await fs.readdir(tempRoot)).length,0);
 });
 
