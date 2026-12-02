@@ -167,7 +167,7 @@ function rejectedActionArgs(call){
 }
 async function recoverRejectedAction(command,messages,route,registry,ctx,call,args){
     const name=call?.function?.name;
-    const allowed=(name==='computer_ui_action'&&ctx.wantsComputer===true)||(name==='browser_session_action'&&ctx.wantsWeb===true);
+    const allowed=((name==='computer_ui_action'||name==='computer_ui_plan')&&ctx.wantsComputer===true)||(name==='browser_session_action'&&ctx.wantsWeb===true);
     if(!allowed||typeof ctx.prepareAction!=='function'||typeof call?.id!=='string'||!call.id)return null;
     const safeArgs=args&&typeof args==='object'?args:null;
     const history=[
@@ -182,7 +182,7 @@ async function continueReadOnlyAgent(command,messages,route,registry,ctx,initial
     const readNames=new Set(registry.readOnlyTools.map(t=>t.function.name));
     const actionNames=new Set();
     if(typeof ctx.prepareAction==='function'){
-        if(ctx.wantsComputer)actionNames.add('computer_ui_action');
+        if(ctx.wantsComputer){actionNames.add('computer_ui_action');actionNames.add('computer_ui_plan');}
         if(ctx.wantsWeb)actionNames.add('browser_session_action');
     }
     const tools=route.tools.filter(t=>readNames.has(t.function.name)||actionNames.has(t.function.name));
@@ -222,7 +222,7 @@ async function continueReadOnlyAgent(command,messages,route,registry,ctx,initial
         }
         if(steps>=budget||!Array.isArray(calls)||calls.length!==1)return partial('Đã chạm giới hạn bước hoặc model chọn nhiều công cụ.');
         const call=calls[0],entry=registry.resolve(call);
-        const isAction=entry&&!entry.readOnly&&actionNames.has(entry.name)&&tools.some(t=>t.function.name===entry.name)&&typeof call.id==='string'&&call.id&&((entry.name==='computer_ui_action'&&entry.category==='computer')||(entry.name==='browser_session_action'&&entry.category==='web'));
+        const isAction=entry&&!entry.readOnly&&actionNames.has(entry.name)&&tools.some(t=>t.function.name===entry.name)&&typeof call.id==='string'&&call.id&&(((entry.name==='computer_ui_action'||entry.name==='computer_ui_plan')&&entry.category==='computer')||(entry.name==='browser_session_action'&&entry.category==='web'));
         if(isAction){
             const key=JSON.stringify([entry.name,entry.args]);
             if(seen.has(key))return partial('Model repeated a rejected or completed action proposal.');
@@ -506,7 +506,7 @@ async function executeAgent(input, history, ctx) {
         try { result=await entry.execute(entry.args); }
         catch(error) {
             ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool execution:',error.message); executionError=error;
-            if((entry.name==='computer_ui_action'&&ctx.wantsComputer)||(entry.name==='browser_session_action'&&ctx.wantsWeb)){
+            if(((entry.name==='computer_ui_action'||entry.name==='computer_ui_plan')&&ctx.wantsComputer)||(entry.name==='browser_session_action'&&ctx.wantsWeb)){
                 const recovered=await recoverRejectedAction(command,messages,route,registry,ctx,call,entry.args);
                 if(recovered!==null)return recovered;
             }
