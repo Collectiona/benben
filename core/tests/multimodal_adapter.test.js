@@ -24,14 +24,13 @@ test('image input is local, bounded, streaming capable, and keeps image bytes in
 test('video pipeline bounds and timestamps sampled frames, carries transcript, and removes only its temp directory',async t=>{
   const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-test-'));
   t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
-  let sent,transcribed=false,frameNo=0;
+  let sent,transcribed=false,frameNo=0;const seekTimes=[];
   const run=async (exe,args)=>{
     if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video'},{codec_type:'audio'}]})};
     if(args.includes('-map')&&args.includes('0:a:0')){await fs.writeFile(args.at(-1),Buffer.from('wav'));return {stdout:''};}
-    const pattern=args.at(-1).replace(/%03d/,'');
-    const directory=path.dirname(pattern);
-    const count=Number(args[args.indexOf('-frames:v')+1]);
-    for(let i=1;i<=count;i++){frameNo++;await fs.writeFile(path.join(directory,`frame-${String(i).padStart(3,'0')}.jpg`),Buffer.from(`frame${i}`));}
+    const seek=args.indexOf('-ss');if(seek>=0)seekTimes.push(Number(args[seek+1]));
+    const output=args.at(-1);
+    frameNo++;await fs.writeFile(output,Buffer.from(`frame${frameNo}`));
     return {stdout:''};
   };
   const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,ffprobe:'ffprobe',ffmpeg:'ffmpeg',run,transcribeAudio:async({path:audioPath})=>{transcribed=true;assert.equal((await fs.readFile(audioPath)).toString(),'wav');return {segments:[{start:4.1,end:4.8,text:'The speaker says begin.'}]};},chat:async messages=>{sent=messages;return {content:'At about 4 seconds, speech accompanies the sampled scene.'};}});
@@ -43,6 +42,8 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.equal(transcribed,true);
   assert.equal(frameNo,3);
   assert.equal(result.frames.length,3);
+  assert.deepEqual(seekTimes,[0,21.75,43.5]);
+  assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,21.75,43.5]);
   assert.match(sent[1].content[0].text,/sparse samples/i);
   assert.match(sent[1].content[0].text,/4.10-4.80s The speaker says begin/);
   assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);

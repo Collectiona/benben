@@ -73,12 +73,19 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
       const duration=Number(info?.format?.duration);
       if(!Number.isFinite(duration)||duration<=0||duration>maxVideoSeconds)throw new RangeError('Video duration is outside the configured limit.');
       const hasAudio=Array.isArray(info.streams)&&info.streams.some(s=>s.codec_type==='audio');
-      const count=Math.min(maxFrames,Math.max(2,Math.ceil(duration/30)));
+      const count=Math.min(maxFrames,Math.max(Math.min(3,maxFrames),Math.ceil(duration/30)));
       const interval=duration/count;
-      const framePattern=path.join(dir,'frame-%03d.jpg');
-      const vf=`fps=1/${interval.toFixed(3)},scale='min(${maxDimension},iw)':-2`;
+      const sampleTimes=Array.from({length:count},(_,i)=>Math.min(duration-0.001,i*interval));
+      const vf=`scale='min(${maxDimension},iw)':-2`;
       stageStarted=performance.now();
-      await run(ffmpeg,['-hide_banner','-loglevel','error','-nostdin','-i',input,'-map','0:v:0','-vf',vf,'-frames:v',String(count),'-q:v','6','-y',framePattern],{windowsHide:true,timeout:timeoutMs,maxBuffer:2*1024*1024,shell:false,signal});
+      const extractionDeadline=Date.now()+timeoutMs;
+      for(let i=0;i<sampleTimes.length;i++){
+        if(signal?.aborted)throw signal.reason||new Error('Cancelled');
+        const remaining=extractionDeadline-Date.now();
+        if(remaining<=0)throw new Error('Video frame extraction timed out.');
+        const framePath=path.join(dir,`frame-${String(i+1).padStart(3,'0')}.jpg`);
+        await run(ffmpeg,['-hide_banner','-loglevel','error','-nostdin','-ss',sampleTimes[i].toFixed(3),'-i',input,'-map','0:v:0','-vf',vf,'-frames:v','1','-q:v','6','-y',framePath],{windowsHide:true,timeout:remaining,maxBuffer:2*1024*1024,shell:false,signal});
+      }
       timings.frameExtractMs=Math.round(performance.now()-stageStarted);
       const names=(await fs.readdir(dir)).filter(n=>/^frame-\d+\.jpg$/i.test(n)).sort();
       if(!names.length||names.length>maxFrames)throw new Error('Video frame extraction produced no bounded frame set.');
@@ -87,7 +94,7 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
         if(signal?.aborted)throw signal.reason||new Error('Cancelled');
         const bytes=await fs.readFile(path.join(dir,names[i]));
         if(bytes.byteLength>2*1024*1024)throw new RangeError('Extracted frame exceeds its size limit.');
-        frames.push({seconds:Math.min(duration-0.001,i*interval),bytes});
+        frames.push({seconds:sampleTimes[i],bytes});
       }
       let transcript='';
       if(hasAudio&&typeof transcribeAudio==='function'){
@@ -106,7 +113,7 @@ function createMultimodalAdapter({chat,chatStream,capabilities,transcribeAudio,f
       const answer=await ask([{role:'system',content:VIDEO_PROMPT},{role:'user',content}],{signal,onChunk});
       timings.modelMs=Math.round(performance.now()-stageStarted);
       timings.totalMs=Math.round(performance.now()-started);
-      return {text:answer,modality:'video',durationSeconds:duration,frames:frames.map(f=>({seconds:f.seconds})),audio:{present:hasAudio,transcribed:!!transcript},coverage:'sparse-samples',timings};
+      return {text:answer,modality:'video',durationSeconds:duration,frames:frames.map(f=>({seconds:f.seconds})),audio:{present:hasAudio,transcribed:!!transcript,transcriptChars:transcript.length},coverage:'sparse-samples',timings};
     }finally{
       await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
     }

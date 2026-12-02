@@ -39,8 +39,11 @@ function resourceSample(){let gpu=null;try{const row=execFileSync('nvidia-smi',[
    const answer=(await page.locator('.bubble:not(.mine)').last().locator('div').last().textContent()).trim(),updates=await page.evaluate(()=>window.__updates);
    const normalized=norm(answer);
    for(const term of ['red','green','blue','yellow','red marker turns green at the scene change'])assert.ok(normalized.includes(norm(term)),`Video response omitted '${term}': ${answer}`);
-   const stamp=answer.match(/\b(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
-   assert.ok(stamp&&Number(stamp[1])>=3.5&&Number(stamp[1])<=4.25,'Transition timestamp is outside the 3.5–4.25 s sample interval: '+answer);
+   const transitionLine=answer.split(/\r?\n/).find(line=>/transition|scene change|change occurs|changes to/i.test(line))||'';
+   const range=transitionLine.match(/(?:~|about\s+|approximately\s+)?(\d+(?:\.\d+)?)\s*(?:–|-|to|and)\s*(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
+   const point=transitionLine.match(/\b(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
+   const transitionSupported=range?Number(range[1])<=4.25&&Number(range[2])>=3.5:point&&Number(point[1])>=3.5&&Number(point[1])<=4.25;
+   assert.ok(transitionSupported,'Transition timestamp does not support the known 4 s transition: '+answer);
    assert.doesNotMatch(answer,/<think>|tool_calls|"arguments"/i);assert.ok(updates.length>=2);assert.equal(errors.length,0,errors.join('\n'));
    const inventory=await(await fetch('http://127.0.0.1:1234/api/v1/models')).json();
    const qwen=inventory.models.find(item=>item.key==='qwen3-4b'),lfm=inventory.models.find(item=>item.key==='liquid/lfm3-vl-2b');

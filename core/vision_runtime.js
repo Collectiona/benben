@@ -76,7 +76,7 @@ function createVisionRuntime({config,schedule,fetchImpl=globalThis.fetch,modelKe
     const result=/^image\//i.test(mimeType||'')
      ? await adapter.analyzeImage({buffer,mimeType,question,signal:scheduledSignal,onChunk})
      : await adapter.analyzeVideo({buffer,mimeType,question,signal:scheduledSignal,onChunk});
-    try{onTiming?.({modelAcquireMs,...result.timings,modality:result.modality,durationSeconds:result.durationSeconds,frameCount:result.frames?.length});}catch{}
+    try{onTiming?.({modelAcquireMs,...result.timings,modality:result.modality,durationSeconds:result.durationSeconds,frameCount:result.frames?.length,transcriptChars:result.audio?.transcriptChars||0});}catch{}
     return result;
    }finally{
     if(acquired?.owned)await release(acquired.modelId).catch(error=>console.error('[VISION] unload failed:',error.message));
