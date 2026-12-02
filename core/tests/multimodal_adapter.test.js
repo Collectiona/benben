@@ -44,8 +44,10 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.equal(result.frames.length,3);
   assert.deepEqual(seekTimes,[0,32.592,65.183]);
   assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
-  assert.match(sent[0].content,/Transcript segment times are coarse evidence/);
-  assert.match(sent[0].content,/do not claim silence inside an interval that overlaps a supplied segment/);
+  assert.match(sent[0].content,/Segment times are coarse/);
+  assert.match(sent[0].content,/Never claim silence or no speech for an interval overlapping a transcript segment/);
+  assert.match(sent[0].content,/transcript gaps do not prove silence/);
+  assert.match(sent[0].content,/Frames are snapshots/);
   assert.match(sent[1].content[0].text,/sparse samples/i);
   assert.match(sent[1].content[0].text,/automatic transcript is supplied after the sampled frames/i);
   assert.match(sent[1].content.at(-1).text,/automatic and possibly inaccurate; not a verified transcript/i);
@@ -68,6 +70,25 @@ test('video tail sampling keeps a safe margin when ffprobe cannot report frame r
   assert.deepEqual(seeks,[0,3.6,7.2]);
   assert.equal(result.frames.at(-1).seconds,7.2);
   assert.equal((await fs.readdir(tempRoot)).length,0);
+});
+
+test('an attempted transcription with no returned text is not mislabeled as an unconfigured adapter',async t=>{
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-empty-transcript-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
+  let messages;
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,run:async(exe,args)=>{
+    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'8'},streams:[{codec_type:'video',avg_frame_rate:'5/1'},{codec_type:'audio'}]})};
+    if(args.includes('0:a:0')){await fs.writeFile(args.at(-1),Buffer.from('wav'));return {stdout:''};}
+    await fs.writeFile(args.at(-1),Buffer.from('frame'));
+    return {stdout:''};
+  },transcribeAudio:async()=>({segments:[]}),chat:async value=>{messages=value;return {content:'The clip contains sampled frames.'};}});
+  const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4'});
+  const request=messages[1].content[0].text;
+  assert.equal(result.audio.present,true);
+  assert.equal(result.audio.transcribed,false);
+  assert.match(request,/offline transcription returned no text/i);
+  assert.match(request,/does not establish that the clip is silent/i);
+  assert.doesNotMatch(request,/no offline transcription adapter is configured/i);
 });
 
 test('video rejection cleans its isolated temporary data and cancellation is honored',async t=>{

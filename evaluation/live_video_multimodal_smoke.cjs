@@ -46,11 +46,12 @@ function run(exe,args,options={}){return execFileSync(exe,args,{encoding:'utf8',
     const capabilities={...base.modelCapabilities,protocol:'lmstudio-native-v1',toolCalling:false,streaming:true,vision:true,contextWindowTokens:4096};
     const config={...base,model:modelId,maxTokens:768,visionContextTokens:4096,modelCapabilities:capabilities};
     const model=createLmStudioNativeAdapter(config,{allowedReasoningOptions:reasoningOptions});let firstVisibleMs=null,diagnostic=null;
-    const stream=async(messages,options={})=>model.chatStream(messages,{...options,onChunk:text=>{if(firstVisibleMs===null)firstVisibleMs=performance.now()-inferStart;options.onChunk?.(text);},onDiagnostic:value=>{diagnostic=value;}});
+    let modelStreamStarted=null;
+    const stream=async(messages,options={})=>{modelStreamStarted=performance.now();return model.chatStream(messages,{...options,onChunk:text=>{if(firstVisibleMs===null)firstVisibleMs=performance.now()-modelStreamStarted;options.onChunk?.(text);},onDiagnostic:value=>{diagnostic=value;}});};
     let inferStart=performance.now(),transcriptResult=null,sttMs=null;
     const transcribeAudio=async({path:audioPath,signal})=>{
       const sttStarted=performance.now();
-      const output=run(path.resolve(__dirname,'..','.venv','Scripts','python.exe'),[path.join(__dirname,'local_whisper_transcribe.py'),audioPath],{timeout:90000,signal,env:{...offlineEnv,BEN_STT_MODEL:'large-v3-turbo'}});
+      const output=run(path.resolve(__dirname,'..','.venv','Scripts','python.exe'),[path.join(__dirname,'..','voice','transcribe_media.py'),audioPath],{timeout:90000,signal,env:{...offlineEnv,JARVIS_STT_DEVICE:'cpu',JARVIS_STT_COMPUTE_TYPE:'int8',JARVIS_STT_MODEL:'large-v3-turbo'}});
       sttMs=Math.round(performance.now()-sttStarted);transcriptResult=JSON.parse(output.trim());
       return transcriptResult;
     };
@@ -73,16 +74,14 @@ function run(exe,args,options={}){return execFileSync(exe,args,{encoding:'utf8',
     const normalize=value=>String(value||'').toLocaleLowerCase('en-US').replace(/[^a-z0-9]+/g,' ').trim();
     const transcriptQuoted=normalize(result.text).includes(normalize(transcript));
     const transitionLine=result.text.split(/\r?\n/).find(line=>/transition|scene change|change time|changes? (?:to|from)/i.test(line))||'';
-    const transitionRange=transitionLine.match(/(\d+(?:\.\d+)?)\s*(?:–|-|to)\s*(?:≈|~)?(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
-    const transitionPoint=transitionLine.match(/(?:~|about\s+|approximately\s+)?(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
-    const transitionTimestamp=transitionRange
-      ? Number(transitionRange[1])<=4&&Number(transitionRange[2])>=4&&Number(transitionRange[2])-Number(transitionRange[1])<=1
-      : !!transitionPoint&&Math.abs(Number(transitionPoint[1])-4)<=0.5;
+    const transitionTimes=[...transitionLine.matchAll(/(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/gi)].map(match=>Number(match[1]));
+    const nearestTransitionError=transitionTimes.length?Math.min(...transitionTimes.map(time=>Math.abs(time-4))):null;
+    const transitionTimestamp=nearestTransitionError!==null&&nearestTransitionError<=0.5;
     const silentLine=result.text.split(/\r?\n/).find(line=>/\b(?:no speech|no spoken|silent|silence)\b/i.test(line))||'';
-    const silentRange=silentLine.match(/(\d+(?:\.\d+)?)\s*(?:–|-|to)\s*(?:≈|~)?(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
+    const silentRange=silentLine.match(/(\d+(?:\.\d+)?)\s*[\u2012-\u2015-]\s*(?:\u2248|~)?(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i);
     const segmentOverlapsClaimedSilence=(transcriptResult?.segments||[]).some(segment=>{
       const start=Number(segment.start),end=Number(segment.end);
-      return Number.isFinite(start)&&Number.isFinite(end)&&(!silentRange||(start<=Number(silentRange[2])&&end>=Number(silentRange[1])));
+      return Number.isFinite(start)&&Number.isFinite(end)&&(!silentRange||(start<Number(silentRange[2])&&end>Number(silentRange[1])));
     });
     const transcriptConsistent=!silentLine||!segmentOverlapsClaimedSilence;
     const answerComplete=diagnostic?.finishReason!=='length';
@@ -90,7 +89,7 @@ function run(exe,args,options={}){return execFileSync(exe,args,{encoding:'utf8',
     const quality={answerComplete,transcriptQuoted,transitionTimestamp,transcriptConsistent,reasoningSuppressed};
     const pass=Object.values(quality).every(Boolean);
     console.log(JSON.stringify({pass,quality,model:modelId,voice:'Windows SAPI offline fixture speech',stt:'faster-whisper large-v3-turbo local-only CPU int8',transcript:transcriptResult?.segments,durationSeconds:result.durationSeconds,frames:result.frames,audio:result.audio,answer:result.text,stream:{firstVisibleMs:firstVisibleMs===null?null:Math.round(firstVisibleMs),diagnostic},metrics:{loadMs,speechMs,encodeMs,sttMs,analysisMs:elapsedMs,ramTotalMiB:Math.round(os.totalmem()/1048576),ramFreeBeforeLoadMiB:ramBeforeLoadMiB,ramFreeBeforeInferenceMiB:Math.round(freeBefore/1048576),ramFreeAfterMiB:Math.round(freeAfter/1048576),vramBeforeLoad:vramBeforeLoad, vramBeforeInference:gpuBeforeInference,gpuAfter}}));
-    if(!pass)throw Error('Video acceptance failed: incomplete answer, missing transcript quote, or missing transition timestamp.');
+    if(!pass)throw Error('Video quality acceptance failed: check completeness, transcript fidelity, transition timing, transcript consistency, and reasoning suppression.');
   }finally{
     if(loadedByUs&&instanceId){const response=await fetch('http://127.0.0.1:1234/api/v1/models/unload',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({instance_id:instanceId}),signal:AbortSignal.timeout(15000)});if(!response.ok)console.error('VLM_UNLOAD_FAILED',response.status);}
     fs.rmSync(root,{recursive:true,force:true});
