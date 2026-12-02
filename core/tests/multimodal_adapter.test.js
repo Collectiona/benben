@@ -33,7 +33,7 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
     frameNo++;await fs.writeFile(output,Buffer.from(`frame${frameNo}`));
     return {stdout:''};
   };
-  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,ffprobe:'ffprobe',ffmpeg:'ffmpeg',run,transcribeAudio:async({path:audioPath})=>{transcribed=true;assert.equal((await fs.readFile(audioPath)).toString(),'wav');return {segments:[{start:4.1,end:4.8,text:'The speaker says begin.'}]};},chat:async messages=>{sent=messages;return {content:'At about 4 seconds, speech accompanies the sampled scene.'};}});
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,ffprobe:'ffprobe',ffmpeg:'ffmpeg',maxFrames:3,run,transcribeAudio:async({path:audioPath})=>{transcribed=true;assert.equal((await fs.readFile(audioPath)).toString(),'wav');return {segments:[{start:4.1,end:4.8,text:'The speaker says begin.'}]};},chat:async messages=>{sent=messages;return {content:'At about 4 seconds, speech accompanies the sampled scene.'};}});
   const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4',question:'Find the spoken start cue.'});
   assert.equal(result.modality,'video');
   assert.equal(result.coverage,'sparse-samples');
@@ -44,15 +44,17 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.equal(result.frames.length,3);
   assert.deepEqual(seekTimes,[0,32.592,65.183]);
   assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
-  assert.match(sent[0].content,/Segment times are coarse/);
-  assert.match(sent[0].content,/Never claim silence or no speech for an interval overlapping a transcript segment/);
-  assert.match(sent[0].content,/transcript gaps do not prove silence/);
+  assert.match(sent[0].content,/Transcript segments are automatic, possibly inaccurate, and coarse/);
+  assert.match(sent[0].content,/Keep visual and audio timelines separate/);
+  assert.match(sent[0].content,/Never assign or move a transcript segment to a scene based on its wording/);
+  assert.match(sent[0].content,/gaps do not prove silence/);
   assert.match(sent[0].content,/Frames are snapshots/);
   assert.match(sent[1].content[0].text,/sparse samples/i);
-  assert.match(sent[1].content[0].text,/automatic transcript is supplied after the sampled frames/i);
-  assert.match(sent[1].content.at(-1).text,/automatic and possibly inaccurate; not a verified transcript/i);
-  assert.match(sent[1].content.at(-1).text,/4.10-4.80s The speaker says begin/);
-  assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);
+  assert.match(sent[1].content[0].text,/automatic transcript is supplied as separate timestamped evidence before visual samples/i);
+  assert.match(sent[1].content[1].text,/automatic and possibly inaccurate; not verified/i);
+  assert.match(sent[1].content[1].text,/4.10-4.80s The speaker says begin/);
+  assert.match(sent[1].content[2].text,/Visual sample at approximately 0.00 seconds/);
+  assert.equal(sent[1].content[3].image_url.url.startsWith('data:image/jpeg;base64,'),true);
   assert.equal((await fs.readdir(tempRoot)).length,0);
 });
 
@@ -60,7 +62,7 @@ test('video tail sampling keeps a safe margin when ffprobe cannot report frame r
   const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-rate-fallback-'));
   t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
   const seeks=[];
-  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,run:async(exe,args)=>{
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,maxFrames:3,run:async(exe,args)=>{
     if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'8'},streams:[{codec_type:'video'}]})};
     seeks.push(Number(args[args.indexOf('-ss')+1]));
     await fs.writeFile(args.at(-1),Buffer.from(`frame-${seeks.length}`));
@@ -69,6 +71,24 @@ test('video tail sampling keeps a safe margin when ffprobe cannot report frame r
   const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4'});
   assert.deepEqual(seeks,[0,3.6,7.2]);
   assert.equal(result.frames.at(-1).seconds,7.2);
+  assert.equal((await fs.readdir(tempRoot)).length,0);
+});
+
+test('short video sampling is dense enough to localize events while respecting the frame budget',async t=>{
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-dense-sampling-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
+  const seeks=[];
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,maxFrames:12,run:async(exe,args)=>{
+    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'8'},streams:[{codec_type:'video',avg_frame_rate:'5/1'}]})};
+    seeks.push(Number(args[args.indexOf('-ss')+1]));
+    await fs.writeFile(args.at(-1),Buffer.from(`frame-${seeks.length}`));
+    return {stdout:''};
+  },chat:async()=>({content:'Synthetic timeline.'})});
+  const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4'});
+  assert.equal(result.frames.length,8);
+  assert.equal(seeks[0],0);
+  assert.ok(seeks.at(-1)>=7.5);
+  assert.ok(Math.max(...seeks.slice(1).map((time,i)=>time-seeks[i]))<=1.1);
   assert.equal((await fs.readdir(tempRoot)).length,0);
 });
 
