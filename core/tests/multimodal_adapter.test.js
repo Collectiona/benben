@@ -45,7 +45,9 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.deepEqual(seekTimes,[0,32.592,65.183]);
   assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
   assert.match(sent[1].content[0].text,/sparse samples/i);
-  assert.match(sent[1].content[0].text,/4.10-4.80s The speaker says begin/);
+  assert.match(sent[1].content[0].text,/automatic transcript is supplied after the sampled frames/i);
+  assert.match(sent[1].content.at(-1).text,/automatic and possibly inaccurate; not a verified transcript/i);
+  assert.match(sent[1].content.at(-1).text,/4.10-4.80s The speaker says begin/);
   assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);
   assert.equal((await fs.readdir(tempRoot)).length,0);
 });
