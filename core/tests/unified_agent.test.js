@@ -203,7 +203,7 @@ test('conversation prompts share compact persona; voice uses spoken phrasing wit
   }
   const history=[{role:'user',content:'Explain caching'},{role:'assistant',content:'**Cache** stores data.'}];
   const calls=[];const ctx={voice:true,checkAbort:s=>s?.throwIfAborted(),chat:async(messages,opts)=>{calls.push({messages,opts});return say('Tôi đây, cậu chủ.');}};
-  assert.equal(await runToolAgent('Chào ông',history,ctx),'Tôi đây, cậu chủ.');
+  assert.equal(await runToolAgent('Còn TTL của cache thì sao?',history,ctx),'Tôi đây, cậu chủ.');
   assert.deepEqual(calls[0].messages.slice(1,-1),history);
   assert.match(calls[0].messages[0].content,/Khi trả lời bằng giọng nói/);
   assert.match(calls[0].messages[0].content,/xưng tôi, gọi cậu chủ tự nhiên; tránh xưng tớ hoặc mình/);
@@ -211,6 +211,15 @@ test('conversation prompts share compact persona; voice uses spoken phrasing wit
   assert.match(calls[0].messages[0].content,/Xưng tôi/);
   assert.deepEqual(calls[0].opts.tools,[]);
   assert.equal(calls.length,1);
+});
+test('ordinary conversation omits unrelated history but keeps a referenced follow-up',async()=>{
+  const history=[{role:'user',content:'Trời đang mưa to, ra ngoài tôi nên mang gì?'},{role:'assistant',content:'Nên mang áo mưa và giày chống trơn trượt.'}];
+  const calls=[];const ctx={checkAbort:s=>s?.throwIfAborted(),chat:async(messages,opts)=>{calls.push({messages,opts});return say('Tôi hiểu.');}};
+  await runToolAgent('Tôi hơi mệt hôm nay.',history,ctx);
+  assert.deepEqual(calls[0].messages.slice(1,-1),[]);
+  await runToolAgent('Còn giày thì sao?',history,ctx);
+  assert.deepEqual(calls[1].messages.slice(1,-1),history);
+  assert.equal(calls.length,2);
 });
 test('recent summary never peeks or recalls memory even when classifier matches',async()=>{
   const ctx={voice:true,checkAbort(){},memoryQuestion:()=>true,peekMemory:async()=>{throw Error('unexpected peek');},recallMemory:async()=>{throw Error('unexpected recall');},chat:async(messages,opts)=>{assert.deepEqual(opts.tools,[]);return say('Vừa trao đổi về RAM.');}};

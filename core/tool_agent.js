@@ -1,6 +1,6 @@
 'use strict';
 const {createRegistry}=require('./tool_registry');
-const {recentHistory,estimateTokens}=require('./context_budget');
+const {recentHistory,relevantHistory,estimateTokens}=require('./context_budget');
 const {candidates}=require('./speech_candidates');
 const {shortlist}=require('./observation_intent');
 const PERSONA=require('../config/persona.json');
@@ -449,7 +449,7 @@ async function executeAgent(input, history, ctx) {
         +(route.kind==='memory'?'\nChỉ trả lời dữ kiện riêng có căn cứ trong bộ nhớ hoặc lịch sử. Nếu chưa đủ dữ liệu, nói rõ chưa đủ thông tin. Không cần gọi thêm công cụ.':'');
     if(process.env.JARVIS_DEBUG==='1') console.log('[MEMORY INJECT]',JSON.stringify({stage:'initial',entries:evidence.length,injected:evidence.length>0,tokensEstimated:evidence.length?estimateTokens(JSON.stringify(evidence)):0,lookupAvailable:!!ctx.peekMemory}));
     const messages=[{role:'system',content:prompt},
-        ...recentHistory(history,{maxTokens:ctx.historyTokenBudget||1800}).map(m=>m.role==='assistant'&&(uncertainObservation||unsupportedClaim(m.content))?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
+        ...(route.kind==='tool'||route.kind==='memory'?recentHistory(history,{maxTokens:ctx.historyTokenBudget||1800}):relevantHistory(history,command,{maxTokens:ctx.historyTokenBudget||1800})).map(m=>m.role==='assistant'&&(uncertainObservation||unsupportedClaim(m.content))?{role:'assistant',content:'Lượt trước đã kết thúc; không suy diễn trạng thái công cụ từ lịch sử.'}:m),{role:'user',content:command}];
     async function clarify(args){
         const learned=ctx.speechSuggestions?await ctx.speechSuggestions(args.heard):[];
         const ranked=candidates(args.heard,args.choices,learned);

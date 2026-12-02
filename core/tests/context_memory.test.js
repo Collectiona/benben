@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {recentHistory,boundedEvidence}=require('../context_budget');
+const {recentHistory,relevantHistory,boundedEvidence}=require('../context_budget');
 const {createMemoryService}=require('../memory_service');
 const {createConfig}=require('../../config/runtime');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
@@ -10,6 +10,13 @@ function service(root,extra={}) {return createMemoryService({CONFIG:createConfig
 test('context keeps recent complete turns and never splits an old turn',()=>{
  const h=[{role:'user',content:'x'.repeat(100)},{role:'assistant',content:'old'},{role:'user',content:'new'},{role:'assistant',content:'ok'}];
  assert.deepEqual(recentHistory(h,{maxChars:5}),h.slice(-2));assert.deepEqual(recentHistory(h,{maxChars:4}),[]);
+});
+test('history context keeps related follow-ups but omits an unrelated new topic',()=>{
+ const h=[{role:'user',content:'Trời đang mưa to, ra ngoài tôi nên mang gì?'},{role:'assistant',content:'Nên mang áo mưa và giày chống trơn trượt.'}];
+ assert.deepEqual(relevantHistory(h,'Tôi hơi mệt hôm nay.'),[]);
+ assert.deepEqual(relevantHistory(h,'Còn giày thì sao?'),h);
+ assert.deepEqual(relevantHistory(h,'Thế còn cái kia?'),h);
+ assert.deepEqual(relevantHistory([{role:'user',content:'What should I bring in heavy rain?'},{role:'assistant',content:'Bring a raincoat.'}],'I feel tired today.'),[]);
 });
 test('evidence budget preserves complete records and source correspondence',()=>{
  const hits=[{file:'a',text:'x'.repeat(500)},{file:'b',text:'fact'}];assert.deepEqual(boundedEvidence(hits,100),hits.slice(1));
