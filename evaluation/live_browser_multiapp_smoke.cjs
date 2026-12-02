@@ -48,7 +48,7 @@ const pages=new Map([
   try{
     const linkProbe=await web.followLink('https://facilities.example/','Open inspection checklist');
     assert.equal(linkProbe.title,'Inspection checklist','The synthetic cross-app link must work before model routing is measured.');
-    const discoverPrompt='Open the public facilities page https://facilities.example/ and inspect its links. Report the URL for the link named Open inspection checklist.';
+    const discoverPrompt='Using Browser Use, open the public facilities page https://facilities.example/, then tell me what is linked to the inspection checklist and give me its URL.';
     modelCalls++;
     const t0=performance.now();
     const discovered=await runToolAgent(discoverPrompt,[],context(createConfirmedAction()));

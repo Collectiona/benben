@@ -17,11 +17,11 @@ function prohibitedIntent(input) {
     const blockedStart = /^(?:hãy\s+)?(?:đừng|dừng|không được|không cần|chưa cần|do not|don't|never|nếu|giả sử|ví dụ|suppose|imagine)(?![\p{L}\p{N}])/iu;
     const informational = /(?:là gì|dùng để làm gì|có tác dụng gì|tại sao|như thế nào|cách nào|how to|what is|what does)(?![\p{L}\p{N}])/iu;
     const ambiguousOrUnaccented = /^(?:hay\s+)?(?:dung|khong duoc|khong can|chua can|neu|gia su|vi du)(?![\p{L}\p{N}])/iu;
-    return blockedStart.test(t) || informational.test(t) || ambiguousOrUnaccented.test(t);
+    return blockedStart.test(t) || (informational.test(t) && !apparentAction(input)) || ambiguousOrUnaccented.test(t);
 }
 function apparentAction(input) {
     const t=fold(input);
-    return /^(?:(?:hay|vui long|giup toi|please|cho toi|ong|ban|co the|now|then)\s+)*(?:mo|bat|khoi dong|chay|tao|luu|ghi|ghi chu|ghi nho|copy|sao chep|xem|doc|open|launch|start|create|save|show|copy|read|click|press|fill|select|toggle|expand|collapse|submit|navigate|browse|search|fetch|visit|interact)\b/.test(t);
+    return /^(?:(?:(?:hay|vui long|giup toi|please|cho toi|ong|ban|co the|now|then)\s+)|(?:(?:can|could|would)\s+you\s+)|(?:using\s+[\p{L}\w-]+(?:\s+[\p{L}\w-]+){0,3},?\s+))*(?:mo|bat|khoi dong|chay|tao|luu|ghi|ghi chu|ghi nho|copy|sao chep|xem|doc|open|launch|start|create|save|show|copy|read|click|press|fill|select|toggle|expand|collapse|submit|navigate|browse|search|fetch|visit|interact)\b/u.test(t);
 }
 function requestedWeb(input){
     const t=fold(input);
