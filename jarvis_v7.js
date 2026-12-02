@@ -444,7 +444,14 @@ function safeProjectPath(value, forWrite = false) {
 
 const {createTaskWorkflow,createVerified,isTaskCommand,preflightOutputs,readBoundedText}=require('./core/task_workflow');
 const taskWorkflow=createTaskWorkflow();
+const confirmedActions=require('./core/confirmed_action').createConfirmedAction();
+const isConfirmedActionCommand=value=>/^\s*(?:(?:confirm action|xác nhận thao tác|cancel action|hủy thao tác)\s+[a-f0-9]{16})\s*$/iu.test(String(value));
+async function handleConfirmedAction(command,voice,signal){
+    taskWorkflow.clear();
+    return confirmedActions.handle(command,{voice,signal,checkAbort:throwIfAborted});
+}
 async function handleTaskCommand(command,voice,signal){
+    confirmedActions.clear();
     const allowed=JSON.parse(fs.readFileSync(path.join(__dirname,'config/mcp_permissions.json'),'utf8')).allowed;
     if (!Array.isArray(allowed)||!allowed.includes('read_text_file')||!allowed.includes('write_file')) return 'Quyền đọc/ghi tác vụ chưa được bật.';
     return taskWorkflow.handle(command,{voice,signal,chat,checkAbort:throwIfAborted,
@@ -461,6 +468,8 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         const ctx={chat,chatStream,onChunk:null,onEvidence,checkAbort:throwIfAborted,projectDir:CONFIG.projectDir,signal,voice:false,maxTokens:CONFIG.maxTokens,maxAgentSteps:CONFIG.maxAgentSteps,historyTokenBudget:CONFIG.historyTokenBudget,modelCapabilities:CONFIG.modelCapabilities,wantsFiles:false,wantsTime:false,memoryQuestion:()=>false,background:true};
         return agent.runToolAgent(userInput,[],ctx);
     }
+    if (isConfirmedActionCommand(userInput)) return handleConfirmedAction(userInput,voiceMode,signal);
+    confirmedActions.clear();
     if (isTaskCommand(userInput)) return handleTaskCommand(userInput,voiceMode,signal);
     taskWorkflow.clear();
     if (/^(?:stop|dừng|dừng lại|ngừng|im đi)[.!?]*$/iu.test(userInput)) return "Đã dừng.";
@@ -482,6 +491,9 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     const ctx = {
         chat, chatStream, onChunk, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, maxAgentSteps:CONFIG.maxAgentSteps, historyTokenBudget: CONFIG.historyTokenBudget, modelCapabilities:CONFIG.modelCapabilities,
+        prepareAction: payload=>confirmedActions.prepare(payload),
+        observeDesktop: process.platform==='win32'&&process.env.JARVIS_COMPUTER_AWARENESS==='1'
+            ? scope=>require('./plugins/computer_awareness').observe(scope,{signal}) : undefined,
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
         semanticMemoryRoute: process.env.JARVIS_SEMANTIC_MEMORY === '1' ? memory.semanticMemoryRoute : undefined,
@@ -690,6 +702,11 @@ async function processInput(req, signal, history) {
     if(feedback?.command) input=feedback.command;
     const protocol = process.env.JARVIS_PROTOCOL === "1";
     const taskCommand=require('./core/tool_agent').currentCommand(input);
+    if(isConfirmedActionCommand(taskCommand)){
+        jarvisReply(await handleConfirmedAction(taskCommand,voiceMode,signal));
+        return;
+    }
+    confirmedActions.clear();
     if(isTaskCommand(taskCommand)){
         jarvisReply(await handleTaskCommand(taskCommand,voiceMode,signal));
         return;

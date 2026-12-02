@@ -1,0 +1,60 @@
+'use strict';
+
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const {createMultimodalAdapter}=require('../multimodal_adapter');
+
+test('multimodal adapter refuses a text-only model profile before sending media',()=>{
+  assert.throws(()=>createMultimodalAdapter({chat:async()=>({content:'x'}),capabilities:{vision:false}}),/does not declare vision support/);
+});
+
+test('image input is local, bounded, streaming capable, and keeps image bytes in the user message',async()=>{
+  let seen;
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},chat:async messages=>{seen=messages;return {content:'A synthetic blue square.'};}});
+  const result=await adapter.analyzeImage({buffer:Buffer.from('synthetic-image'),mimeType:'image/png',question:'What is visible?'});
+  assert.equal(result.text,'A synthetic blue square.');
+  assert.equal(result.modality,'image');
+  assert.match(seen[1].content[1].image_url.url,/^data:image\/png;base64,/);
+  await assert.rejects(adapter.analyzeImage({buffer:Buffer.from('x'),mimeType:'image/svg+xml'}),/Unsupported media type/);
+});
+
+test('video pipeline bounds and timestamps sampled frames, carries transcript, and removes only its temp directory',async t=>{
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-test-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
+  let sent,transcribed=false,frameNo=0;
+  const run=async (exe,args)=>{
+    if(exe==='ffprobe')return {stdout:JSON.stringify({format:{duration:'65.25'},streams:[{codec_type:'video'},{codec_type:'audio'}]})};
+    if(args.includes('-map')&&args.includes('0:a:0')){await fs.writeFile(args.at(-1),Buffer.from('wav'));return {stdout:''};}
+    const pattern=args.at(-1).replace(/%03d/,'');
+    const directory=path.dirname(pattern);
+    const count=Number(args[args.indexOf('-frames:v')+1]);
+    for(let i=1;i<=count;i++){frameNo++;await fs.writeFile(path.join(directory,`frame-${String(i).padStart(3,'0')}.jpg`),Buffer.from(`frame${i}`));}
+    return {stdout:''};
+  };
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,ffprobe:'ffprobe',ffmpeg:'ffmpeg',run,transcribeAudio:async({path:audioPath})=>{transcribed=true;assert.equal((await fs.readFile(audioPath)).toString(),'wav');return {segments:[{start:4.1,end:4.8,text:'The speaker says begin.'}]};},chat:async messages=>{sent=messages;return {content:'At about 4 seconds, speech accompanies the sampled scene.'};}});
+  const result=await adapter.analyzeVideo({buffer:Buffer.from('synthetic-video'),mimeType:'video/mp4',question:'Find the spoken start cue.'});
+  assert.equal(result.modality,'video');
+  assert.equal(result.coverage,'sparse-samples');
+  assert.equal(result.durationSeconds,65.25);
+  assert.equal(result.audio.transcribed,true);
+  assert.equal(transcribed,true);
+  assert.equal(frameNo,3);
+  assert.equal(result.frames.length,3);
+  assert.match(sent[1].content[0].text,/sparse samples/i);
+  assert.match(sent[1].content[0].text,/4.10-4.80s The speaker says begin/);
+  assert.equal(sent[1].content[2].image_url.url.startsWith('data:image/jpeg;base64,'),true);
+  assert.equal((await fs.readdir(tempRoot)).length,0);
+});
+
+test('video rejection cleans its isolated temporary data and cancellation is honored',async t=>{
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'ben-mm-fail-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
+  const adapter=createMultimodalAdapter({capabilities:{vision:true},tempRoot,run:async()=>({stdout:JSON.stringify({format:{duration:'9000'},streams:[]})}),chat:async()=>{throw Error('must not call');},maxVideoSeconds:3600});
+  await assert.rejects(adapter.analyzeVideo({buffer:Buffer.from('synthetic'),mimeType:'video/mp4'}),/duration is outside/);
+  assert.equal((await fs.readdir(tempRoot)).length,0);
+  const abort=new AbortController();abort.abort();
+  await assert.rejects(adapter.analyzeVideo({buffer:Buffer.from('synthetic'),mimeType:'video/mp4',signal:abort.signal}));
+});

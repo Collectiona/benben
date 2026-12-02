@@ -21,13 +21,23 @@ function prohibitedIntent(input) {
 }
 function apparentAction(input) {
     const t=fold(input);
-    return /^(?:(?:hay|vui long|giup toi|please|cho toi|ong|ban|co the)\s+)*(?:mo|bat|khoi dong|chay|tao|luu|ghi|ghi chu|ghi nho|copy|sao chep|xem|doc|open|launch|start|create|save|show|copy|read)\b/.test(t);
+    return /^(?:(?:hay|vui long|giup toi|please|cho toi|ong|ban|co the|now|then)\s+)*(?:mo|bat|khoi dong|chay|tao|luu|ghi|ghi chu|ghi nho|copy|sao chep|xem|doc|open|launch|start|create|save|show|copy|read|click|press|fill|select|toggle|expand|collapse|submit|navigate|browse|search|fetch|visit|interact)\b/.test(t);
 }
 function requestedWeb(input){
     const t=fold(input);
-    const action=/\b(?:search|browse|fetch|open|visit|read|inspect|summari[sz]e|look up|find|check|tim kiem|tra cuu|duyet|mo|doc|xem|kiem tra|tom tat|phan tich)\b/u.test(t);
+    const action=/\b(?:search|browse|fetch|open|visit|read|inspect|click|press|fill|select|interact|summari[sz]e|look up|find|check|tim kiem|tra cuu|duyet|mo|doc|xem|bam|dien|chon|tuong tac|kiem tra|tom tat|phan tich)\b/u.test(t);
     const target=/\b(?:internet|online|website|browser|web|url|link)\b|https?:\/\//u.test(t);
     return action&&target;
+}
+function requestedWebAction(input){
+    const t=fold(input);
+    return /\b(?:click|press|fill|select|interact|submit|bam|nhan|dien|chon|tuong tac|gui)\b/u.test(t);
+}
+function requestedComputer(input){
+    const t=fold(input);
+    const interaction=/\b(?:open|launch|start|click|press|toggle|select|expand|collapse|interact|mo|bat|khoi dong|nhan|bam|chon|dong|thu gon|mo rong)\b/u.test(t);
+    const target=/\b(?:computer|desktop|window|screen|application|app|button|control|checkbox|menu|tab|field|form|cua so|man hinh|ung dung|nut|dieu khien|o nhap|bieu mau|the)\b/u.test(t);
+    return interaction&&(target||/\b(?:open|launch|start|mo|bat|khoi dong)\s+\S+/u.test(t));
 }
 function unsupportedClaim(answer) {
     const t=fold(answer);
@@ -80,9 +90,10 @@ function recentSummary(command) {
 }
 function selectRoute(command,ctx,registry,evidence) {
     const permitted=!prohibitedIntent(command);
-    const tools=registry.toolsFor?registry.toolsFor(ctx.wantsWeb===true?['web']:['general','mcp']):registry.tools;
+    const categories=ctx.wantsWeb===true?['web']:ctx.wantsComputer===true?['general','mcp','computer']:['general','mcp'];
+    const tools=registry.toolsFor?registry.toolsFor(categories):registry.tools;
     const explicitUse=/^(?:(?:hay|vui long|please)\s+)*(?:dung|su dung|goi|thuc hien|use|invoke|call|execute)\s+/iu.test(fold(command));
-    const operation=permitted&&(apparentAction(command)||explicitUse||ctx.wantsFiles===true||ctx.wantsTime===true||ctx.wantsWeb===true);
+    const operation=permitted&&(apparentAction(command)||explicitUse||ctx.wantsFiles===true||ctx.wantsTime===true||ctx.wantsWeb===true||ctx.wantsComputer===true);
     // Explicit references to any registered capability are discovered dynamically.
     const named=permitted&&explicitUse&&tools.some(t=>fold(command).includes(fold(t.function.name)));
     if(recentSummary(command))return {kind:'chat',tools:[]};
@@ -148,15 +159,43 @@ const ROUTE_CLARIFY='Cậu chủ đang hỏi về thông tin riêng của chúng
 function routeDisagreement(keywordPrivate,overlap){
     return typeof overlap?.high==='boolean'&&keywordPrivate!==overlap.high;
 }
+function rejectedActionArgs(call){
+    const raw=call?.function?.arguments;
+    if(raw&&typeof raw==='object'&&!Array.isArray(raw))return raw;
+    if(typeof raw==='string')try{return JSON.parse(raw);}catch{}
+    return null;
+}
+async function recoverRejectedAction(command,messages,route,registry,ctx,call,args){
+    const name=call?.function?.name;
+    const allowed=(name==='computer_ui_action'&&ctx.wantsComputer===true)||(name==='browser_session_action'&&ctx.wantsWeb===true);
+    if(!allowed||typeof ctx.prepareAction!=='function'||typeof call?.id!=='string'||!call.id)return null;
+    const safeArgs=args&&typeof args==='object'?args:null;
+    const history=[
+        {role:'system',content:'A proposed UI action failed validation before execution. No side effect occurred. Inspect fresh semantic UI state, then adapt the plan. Never claim the rejected action occurred.\n'+makePrompt(ctx)},
+        {role:'user',content:command},
+        {role:'assistant',content:null,tool_calls:[call]},
+        {role:'tool',tool_call_id:call.id,content:'Rejected before execution: arguments or target were not verified. No action occurred.'}
+    ];
+    return continueReadOnlyAgent(command,history,route,registry,ctx,{name,args:safeArgs,recoveryRequired:true});
+}
 async function continueReadOnlyAgent(command,messages,route,registry,ctx,initialEntry){
     const readNames=new Set(registry.readOnlyTools.map(t=>t.function.name));
-    const tools=route.tools.filter(t=>readNames.has(t.function.name));
+    const actionNames=new Set();
+    if(typeof ctx.prepareAction==='function'){
+        if(ctx.wantsComputer)actionNames.add('computer_ui_action');
+        if(ctx.wantsWeb)actionNames.add('browser_session_action');
+    }
+    const tools=route.tools.filter(t=>readNames.has(t.function.name)||actionNames.has(t.function.name));
     const budget=Math.max(1,Math.min(8,Number(ctx.maxAgentSteps)||3));
     const seen=new Set([JSON.stringify([initialEntry.name,initialEntry.args])]);
-    let steps=1, failures=0;
-    const continuation='Continue the original request using the verified tool results so far. If another permitted read is needed to complete it, call exactly one read-only tool. If the request is complete or no safe read can help, answer concisely and state any uncertainty. Do not repeat a completed tool call.';
+    let steps=1, failures=0, actionFailures=0, duplicateReads=0, structuredRetries=0;
+    let requireFreshObservation=initialEntry.recoveryRequired===true;
+    let hasFreshUIState=false;
+    const continuation='Continue the original request using the verified tool results so far. If another permitted read is needed to complete it, call exactly one read-only tool. For an explicitly requested browser or computer interaction that remains unfinished, ground the next action tool call in the latest semantic snapshot and exact identifiers; the action tool creates an exact owner-confirmation preview and does not execute it yet. Do not ask for confirmation in prose instead of calling the action tool, and do not claim that the action occurred. Once a snapshot answers the target question, use it rather than repeating the same read. If the request is complete or no safe action can help, answer concisely and state any uncertainty. Do not repeat a completed tool call.';
     const partial=reason=>reason+` Đã thực hiện ${steps} bước đọc; chưa xác nhận hoàn tất.`;
-    messages.push({role:'user',content:continuation});
+    messages.push({role:'user',content:initialEntry.recoveryRequired===true
+        ? continuation+' The previous proposed UI action was rejected before execution. No side effect occurred. For a computer UI interaction, first call computer_inspect with scope="controls" and ground any new proposal in that returned control list; foreground metadata alone is insufficient. Never claim the rejected action occurred.'
+        : continuation});
     while(true){
         ctx.checkAbort(ctx.signal);
         let reply;
@@ -164,19 +203,59 @@ async function continueReadOnlyAgent(command,messages,route,registry,ctx,initial
         catch(error){ctx.checkAbort(ctx.signal);return partial('Không thể tiếp tục sau kết quả công cụ.');}
         ctx.checkAbort(ctx.signal);
         if(!reply||reply.finishReason==='length')return partial('Phản hồi model chưa hoàn chỉnh.');
-        const calls=reply.tool_calls;
+        let calls=reply.tool_calls;
         if(calls==null||(Array.isArray(calls)&&calls.length===0)){
+            if(hasFreshUIState&&structuredRetries===0&&actionNames.size&&(ctx.wantsComputer||ctx.wantsWebAction)){
+                structuredRetries++;
+                try{
+                    const retry=await ctx.chat([...messages,{role:'user',content:'The requested UI interaction is still incomplete. If the latest verified snapshot contains the requested target, return exactly one schema-valid structured action tool call using its exact identifiers. Do not place JSON in prose and do not claim an action happened. If the target is unavailable, explain that no action was performed.'}],{tools:tools.filter(t=>actionNames.has(t.function.name)),maxTokens:ctx.maxTokens||512,signal:ctx.signal});
+                    ctx.checkAbort(ctx.signal);
+                    calls=retry?.tool_calls;
+                }catch(error){ctx.checkAbort(ctx.signal);return partial('No valid action proposal was returned; no action was performed.');}
+                if(calls==null||(Array.isArray(calls)&&calls.length===0))return partial('The model did not return a schema-valid action proposal; no action was performed.');
+            }else{
             const answer=cleanContent(reply.content);
             if(!answer||unsupportedClaim(answer))return partial('Chưa có câu trả lời được xác minh.');
             if(ctx.onChunk)ctx.onChunk(answer);
             return answer;
+            }
         }
         if(steps>=budget||!Array.isArray(calls)||calls.length!==1)return partial('Đã chạm giới hạn bước hoặc model chọn nhiều công cụ.');
         const call=calls[0],entry=registry.resolve(call);
-        if(!entry?.readOnly||!tools.some(t=>t.function.name===entry.name)||typeof call.id!=='string'||!call.id)
+        const isAction=entry&&!entry.readOnly&&actionNames.has(entry.name)&&tools.some(t=>t.function.name===entry.name)&&typeof call.id==='string'&&call.id&&((entry.name==='computer_ui_action'&&entry.category==='computer')||(entry.name==='browser_session_action'&&entry.category==='web'));
+        if(isAction){
+            const key=JSON.stringify([entry.name,entry.args]);
+            if(seen.has(key))return partial('Model repeated a rejected or completed action proposal.');
+            seen.add(key);
+            if(requireFreshObservation){
+                actionFailures++;
+                if(actionFailures>1)return partial('A fresh UI observation is required before another action proposal.');
+                steps++;
+                messages.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:'Rejected before execution: the previous UI action failed validation. No action was performed. Inspect the current semantic controls first, then propose a newly grounded action only if still appropriate.'},{role:'user',content:continuation});
+                continue;
+            }
+            try{return String(await entry.execute(entry.args));}
+            catch(error){
+                ctx.checkAbort(ctx.signal);
+                console.error('[ACTION PREVIEW REJECTED]',error.message);
+                actionFailures++;
+                if(actionFailures>1)return partial('UI action proposal could not be prepared safely.');
+                requireFreshObservation=true;
+                steps++;
+                messages.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:'Rejected before execution: target or arguments could not be verified. No action was performed. For a computer interaction, inspect with computer_inspect scope="controls" before replanning; for a browser interaction, take a fresh session snapshot.'},{role:'user',content:continuation});
+                continue;
+            }
+        }
+        if(!entry||!tools.some(t=>t.function.name===entry.name)||typeof call.id!=='string'||!call.id)
             return partial('Công cụ tiếp theo không nằm trong quyền đọc của lượt này.');
         const key=JSON.stringify([entry.name,entry.args]);
-        if(seen.has(key))return partial('Model lặp lại cùng một thao tác đọc.');
+        if(seen.has(key)){
+            duplicateReads++;
+            if(duplicateReads>1)return partial('Model lặp lại cùng một thao tác đọc.');
+            steps++;
+            messages.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:'This exact read-only call was already completed. It was not executed again. Use the earlier verified tool result in this conversation; do not repeat the read.'},{role:'user',content:continuation});
+            continue;
+        }
         seen.add(key);
         let payload;
         try{
@@ -185,6 +264,10 @@ async function continueReadOnlyAgent(command,messages,route,registry,ctx,initial
             payload=typeof result==='string'?result:JSON.stringify(result);
             if(typeof payload!=='string'||payload.length>12000)return partial('Kết quả công cụ vượt giới hạn xác minh.');
             reportEvidence(ctx,entry,payload);
+            if((entry.name==='computer_inspect'&&ctx.wantsComputer)||(entry.name==='browser_session_snapshot'&&ctx.wantsWeb)||(entry.name==='browser_session_open'&&ctx.wantsWeb)){
+                requireFreshObservation=false;
+                hasFreshUIState=true;
+            }
         }catch(error){
             ctx.checkAbort(ctx.signal);
             failures++;
@@ -199,6 +282,8 @@ async function continueReadOnlyAgent(command,messages,route,registry,ctx,initial
 async function executeAgent(input, history, ctx) {
     let command=currentCommand(input,ctx.voice===true);
     ctx.wantsWeb=requestedWeb(command);
+    ctx.wantsWebAction=ctx.wantsWeb&&!prohibitedIntent(command)&&requestedWebAction(command);
+    ctx.wantsComputer=!ctx.voice&&requestedComputer(command);
     const registry=createRegistry(ctx);
     if (MULTI_PREFIX.test(command) || automaticReadWorkflow(command)) return runReadWorkflow(command,registry,ctx);
     const began=Date.now();
@@ -374,13 +459,14 @@ async function executeAgent(input, history, ctx) {
     ctx.checkAbort(ctx.signal);
     // One context-isolated retry, only before any execution. Never force a tool.
     const noCalls = reply && (reply.tool_calls == null || (Array.isArray(reply.tool_calls) && reply.tool_calls.length === 0));
-    if (route.tools.length && noCalls && reply.finishReason !== 'length' && messages.length > 2 && apparentAction(command) && !prohibitedIntent(command)) {
-        console.log('[TOOL SELECT]', 'retry_without_history');
+    const explicitToolAction=(ctx.wantsWebAction===true||ctx.wantsComputer===true)&&!prohibitedIntent(command);
+    if (route.tools.length && noCalls && reply.finishReason !== 'length' && messages.length > 2 && (apparentAction(command)||explicitToolAction) && !prohibitedIntent(command)) {
+        console.log('[TOOL SELECT]', explicitToolAction?'retry_with_context':'retry_without_history');
         try {
-            reply = await ctx.chat([
-                {role:'system',content:'Xét riêng yêu cầu hiện tại. Chỉ gọi công cụ nếu có căn cứ.\n'+prompt},
-                {role:'user',content:command}
-            ],{tools:route.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal});
+            const retryMessages=explicitToolAction
+                ? [...messages,{role:'user',content:'The explicit browser/computer interaction remains unfinished. Use only the current request, verified observations, and session identifiers in the conversation. Return one schema-valid structured tool call for a permitted next step; do not imitate a tool preview or confirmation token in prose. If the target is unclear, ask a concise clarification and do not claim completion.'}]
+                : [{role:'system',content:'Xét riêng yêu cầu hiện tại. Chỉ gọi công cụ nếu có căn cứ.\n'+prompt},{role:'user',content:command}];
+            reply = await ctx.chat(retryMessages,{tools:route.tools,maxTokens:ctx.maxTokens||512,signal:ctx.signal});
         } catch(error) {
             ctx.checkAbort(ctx.signal);
             console.error('[COMPUTER ERROR] Tool retry:',error.message);
@@ -398,14 +484,24 @@ async function executeAgent(input, history, ctx) {
         const call=calls[0];
         const entry=registry.resolve(call);
         if (!route.tools.some(t=>t.function.name===call?.function?.name)) return 'Công cụ chưa được cấp quyền cho yêu cầu này. Chưa thực hiện thao tác nào.';
-        if (!entry) return 'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.';
+        if (!entry) {
+            const recovered=await recoverRejectedAction(command,messages,route,registry,ctx,call,rejectedActionArgs(call));
+            return recovered===null?'Công cụ hoặc tham số chưa được cấp quyền hoặc không hợp lệ. Chưa thực hiện.':recovered;
+        }
         if (entry.name==='clarify_speech' && ctx.clarifySpeech) return clarify(entry.args);
         if (prohibitedIntent(command) && entry.name!=='get_time' && entry.name!=='recall_memory') return 'Tôi chưa thực hiện thao tác nào.';
         ctx.checkAbort(ctx.signal);
         console.log('[TOOL EXECUTE]',entry.name);
         let result,executionError=null;
         try { result=await entry.execute(entry.args); }
-        catch(error) { ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool execution:',error.message); executionError=error; if(!entry.readOnly||entry.name==='recall_memory')return 'Thao tác không thành công: '+error.message; }
+        catch(error) {
+            ctx.checkAbort(ctx.signal); console.error('[COMPUTER ERROR] Tool execution:',error.message); executionError=error;
+            if((entry.name==='computer_ui_action'&&ctx.wantsComputer)||(entry.name==='browser_session_action'&&ctx.wantsWeb)){
+                const recovered=await recoverRejectedAction(command,messages,route,registry,ctx,call,entry.args);
+                if(recovered!==null)return recovered;
+            }
+            if(!entry.readOnly||entry.name==='recall_memory')return 'Thao tác không thành công: '+error.message;
+        }
         ctx.checkAbort(ctx.signal);
         if(executionError){
             const failedCall={role:'assistant',content:null,tool_calls:[call]};
@@ -438,7 +534,7 @@ async function executeAgent(input, history, ctx) {
     }
     const answer=cleanContent(reply?.content);
     const clarification=uncertainObservation&&/\?\s*$/u.test(answer);
-    if (!answer || (apparentAction(command)&&!prohibitedIntent(command)&&!clarification) || unsupportedClaim(answer)) {
+    if (!answer || ((apparentAction(command)||explicitToolAction)&&!prohibitedIntent(command)&&!clarification) || unsupportedClaim(answer)) {
         console.log('[TOOL RESULT] no_call_guard', !answer?'empty_content':unsupportedClaim(answer)?'unsupported_claim':'action_without_call');
         return NO_ACTION;
     }
@@ -451,4 +547,4 @@ async function runToolAgent(input, history, ctx) {
     if(warnings.length) console.log('[STYLE CHECK]',ctx.voice?'voice':'chat',warnings.join(','));
     return answer;
 }
-module.exports={routeDisagreement,ROUTE_CLARIFY,runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn,recentSummary,requestedWeb};
+module.exports={routeDisagreement,ROUTE_CLARIFY,runToolAgent,currentCommand,apparentAction,prohibitedIntent,unsupportedClaim,makePrompt,styleWarnings,selectRoute,questionLike,socialTurn,recentSummary,requestedWeb,requestedComputer};

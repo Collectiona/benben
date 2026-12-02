@@ -4,6 +4,7 @@ const dns=require('node:dns').promises;
 const http=require('node:http');
 const https=require('node:https');
 const net=require('node:net');
+const crypto=require('node:crypto');
 
 function privateAddress(address){
     const ip=address.toLowerCase().split('%')[0];
@@ -61,6 +62,8 @@ async function validatePublicUrl(value,{lookup=dns.lookup}={}){
 
 function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/html/?q={query}',lookup=dns.lookup,request=requestPublic,maxText=12000,idleMs=30000,headless=true}={}){
     let browserPromise=null,idleTimer=null;
+    const sessions=new Map();
+    const SESSION_TTL=180000,MAX_SESSIONS=3;
     async function getBrowser(){
         clearTimeout(idleTimer);
         if(!browserPromise){
@@ -75,7 +78,7 @@ function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/h
         idleTimer=setTimeout(async()=>{const p=browserPromise;browserPromise=null;if(p)await (await p).close().catch(()=>{});},idleMs);
         idleTimer.unref?.();
     }
-    async function withPage(fn){
+    async function createContext(){
         const browser=await getBrowser();const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block',permissions:[],javaScriptEnabled:true});
         await context.route('**/*',async route=>{
             try{
@@ -87,6 +90,10 @@ function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/h
             }catch{await route.abort('blockedbyclient').catch(()=>{});}
         });
         if(typeof context.routeWebSocket==='function')await context.routeWebSocket('**/*',socket=>socket.close());
+        return context;
+    }
+    async function withPage(fn){
+        const context=await createContext();
         const page=await context.newPage();
         try{return await fn(page);}
         finally{await context.close().catch(()=>{});await scheduleClose();}
@@ -104,6 +111,46 @@ function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/h
         try{accessibility=(await page.locator('body').ariaSnapshot({mode:'ai',depth:6,timeout:5000})).slice(0,maxText);}
         catch{accessibility='Accessibility tree không khả dụng; chỉ cung cấp nội dung text.';}
         return {...pageInfo,accessibility};
+    }
+    async function inspectCurrent(page){
+        await validatePublicUrl(page.url(),{lookup});
+        const pageInfo={url:page.url(),title:(await page.title()).slice(0,300),text:(await page.locator('body').innerText({timeout:5000})).slice(0,maxText)};let accessibility='';
+        try{accessibility=(await page.locator('body').ariaSnapshot({mode:'ai',depth:6,timeout:5000})).slice(0,maxText);}
+        catch{accessibility='Accessibility tree unavailable; plain page text only.';}
+        return {...pageInfo,accessibility};
+    }
+    async function closeSession(id){const entry=sessions.get(id);if(!entry)return false;sessions.delete(id);clearTimeout(entry.timer);await entry.context.close().catch(()=>{});if(!sessions.size)await scheduleClose();return true;}
+    function touchSession(id){const entry=sessions.get(id);if(!entry)throw new Error('Browser session is unavailable or expired.');clearTimeout(entry.timer);entry.timer=setTimeout(()=>void closeSession(id),SESSION_TTL);entry.timer.unref?.();return entry;}
+    async function openSession(url){
+        if(sessions.size>=MAX_SESSIONS)throw new Error('Browser session limit reached. Close an existing session first.');
+        const context=await createContext();const page=await context.newPage();
+        try{
+            const result=await inspect(page,url);const id=crypto.randomBytes(12).toString('hex');
+            const entry={context,page,url:result.url,timer:null};sessions.set(id,entry);touchSession(id);
+            return {sessionId:id,...result};
+        }catch(error){await context.close().catch(()=>{});throw error;}
+    }
+    async function sessionSnapshot(id){const entry=touchSession(id);return {sessionId:id,...await inspectCurrent(entry.page)};}
+    async function sessionInteract(id,{operation,target,text}={}){
+        const entry=touchSession(id),page=entry.page;
+        if(typeof target!=='string'||!target.trim()||target.length>200)throw new Error('A unique accessible control name is required.');
+        if(operation==='click'){
+            let locator=page.getByRole('link',{name:target,exact:true});let count=await locator.count();
+            if(count===1){const href=await locator.getAttribute('href');if(!href)throw new Error('Link has no public destination.');await validatePublicUrl(new URL(href,page.url()).href,{lookup});await locator.click({timeout:5000});await page.waitForLoadState('domcontentloaded',{timeout:5000}).catch(()=>{});}
+            else if(count===0){locator=page.getByRole('button',{name:target,exact:true});count=await locator.count();if(count!==1)throw new Error('Button selector is missing or ambiguous.');
+                const safe=await locator.evaluate(el=>({type:(el.getAttribute('type')||'').toLowerCase(),inForm:!!el.form,disabled:!!el.disabled}));
+                if(safe.inForm||safe.type==='submit'||safe.disabled)throw new Error('Form submission and disabled buttons are not supported.');
+                await locator.click({timeout:5000});
+            }else throw new Error('Link selector is ambiguous.');
+            await validatePublicUrl(page.url(),{lookup});
+        }else if(operation==='fill'){
+            if(typeof text!=='string'||text.length>2000)throw new Error('Text input is empty or exceeds its limit.');
+            const locator=page.getByRole('textbox',{name:target,exact:true});if(await locator.count()!==1)throw new Error('Textbox selector is missing or ambiguous.');
+            const safe=await locator.evaluate(el=>({type:(el.getAttribute('type')||'').toLowerCase(),disabled:!!el.disabled,readOnly:!!el.readOnly,form:!!el.form}));
+            if(['password','file','hidden'].includes(safe.type)||safe.disabled||safe.readOnly)throw new Error('Sensitive, file, disabled, and read-only fields are not supported.');
+            await locator.fill(text,{timeout:5000});
+        }else throw new Error('Only named click and fill operations are supported.');
+        return {sessionId:id,...await inspectCurrent(page),operation,target,filled:operation==='fill'};
     }
     return {
         async fetch(url){return withPage(page=>open(page,url));},
@@ -133,7 +180,8 @@ function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/h
             await validatePublicUrl(page.url(),{lookup});
             return inspect(page,page.url());
         });},
-        async close(){clearTimeout(idleTimer);const p=browserPromise;browserPromise=null;if(p)await (await p).close().catch(()=>{});}
+        openSession,sessionSnapshot,sessionInteract,closeSession,
+        async close(){clearTimeout(idleTimer);for(const id of [...sessions.keys()])await closeSession(id);const p=browserPromise;browserPromise=null;if(p)await (await p).close().catch(()=>{});}
     };
 }
 
