@@ -3,6 +3,8 @@
 // keyboard/mouse input, application-specific code, or user-supplied PowerShell.
 const {execFile}=require('node:child_process');
 const path=require('node:path');
+const os=require('node:os');
+const {promisify}=require('node:util');
 const SCHEMA={type:'object',properties:{scope:{type:'string',enum:['foreground','windows','controls']}},required:['scope'],additionalProperties:false};
 const SCRIPT=String.raw`
 $ErrorActionPreference='Stop'
@@ -64,6 +66,52 @@ function match(input) {
  || /^(?:what|which) (?:controls|buttons)(?:\s+are\s+(?:available|visible))?\s+(?:in|on|of)\s+(?:the\s+)?(?:active|foreground|current) window$/iu.test(t)
  || /^(?:inspect|list|show) (?:the )?(?:interactive )?(?:controls|buttons) (?:in|of) (?:the )?(?:active|foreground|current) window$/iu.test(t))return {scope:'controls'};
  return null;
+}
+function matchSystemResources(input){
+ const t=String(input).normalize('NFC').trim();
+ return /(?:kiểm tra|xem|đọc|check|show|get)\s+(?:giúp tôi\s+)?(?:tài nguyên|mức sử dụng tài nguyên|mức dùng CPU|CPU|RAM|GPU|VRAM)|(?:tài nguyên|CPU|RAM|GPU|VRAM).{0,60}(?:hiện tại|đang dùng|còn trống|đang sử dụng|usage|available|free)/iu.test(t)
+   ||/(?:máy|máy tính|computer).{0,40}(?:còn bao nhiêu|how much).{0,30}(?:ram|memory|gpu|vram|cpu)/iu.test(t)
+   ||/(?:how much|check|show|get).{0,50}(?:cpu|ram|memory|gpu|vram|system resources)/iu.test(t);
+}
+async function readSystemResources({run=promisify(execFile),cpuSnapshot=os.cpus,memoryTotal=os.totalmem,memoryFree=os.freemem,sampleMs=150,signal}={}){
+ const before=cpuSnapshot();
+ await new Promise((resolve,reject)=>{
+  if(signal?.aborted)return reject(signal.reason||Object.assign(new Error('Cancelled'),{name:'AbortError'}));
+  let timer;
+  const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};
+  const abort=()=>{cleanup();reject(signal.reason||Object.assign(new Error('Cancelled'),{name:'AbortError'}));};
+  timer=setTimeout(()=>{cleanup();resolve();},sampleMs);
+  signal?.addEventListener('abort',abort,{once:true});
+ });
+ if(signal?.aborted)throw signal.reason||Object.assign(new Error('Cancelled'),{name:'AbortError'});
+ const after=cpuSnapshot();
+ const delta=after.map((cpu,i)=>{
+  const a=before[i]?.times||{},b=cpu.times||{};
+  const total=Object.values(b).reduce((sum,value)=>sum+value,0)-Object.values(a).reduce((sum,value)=>sum+value,0);
+  const idle=(b.idle||0)-(a.idle||0);
+  return total>0?Math.max(0,Math.min(100,(total-idle)*100/total)):null;
+ }).filter(value=>value!==null);
+ const totalBytes=memoryTotal(),freeBytes=memoryFree(),usedBytes=Math.max(0,totalBytes-freeBytes);
+ let gpu=null;
+ try{
+  const {stdout}=await run('nvidia-smi',['--query-gpu=name,utilization.gpu,memory.used,memory.total','--format=csv,noheader,nounits'],{windowsHide:true,timeout:1500,maxBuffer:4096,shell:false,signal});
+  const rows=String(stdout||'').trim().split(/\r?\n/).filter(Boolean).map(line=>{
+   const parts=line.split(',').map(value=>value.trim());
+   if(parts.length<4)return null;
+   const [name,utilizationPercent,usedMiB,totalMiB]=parts;
+   if(!name||![utilizationPercent,usedMiB,totalMiB].every(value=>/^\d+(?:\.\d+)?$/.test(value)))return null;
+   return {name,utilizationPercent:Number(utilizationPercent),usedMiB:Number(usedMiB),totalMiB:Number(totalMiB)};
+  }).filter(Boolean);
+  if(rows.length)gpu=rows;
+ }catch(error){if(signal?.aborted)throw signal.reason||error;}
+ return {cpu:{logicalCores:after.length,utilizationPercent:delta.length?Math.round(delta.reduce((a,b)=>a+b,0)/delta.length):null},memory:{totalMiB:Math.round(totalBytes/1048576),usedMiB:Math.round(usedBytes/1048576),freeMiB:Math.round(freeBytes/1048576),usedPercent:totalBytes?Math.round(usedBytes*100/totalBytes):null},gpu};
+}
+function formatSystemResources(value,{voice=false}={}){
+ const cpu=value.cpu.utilizationPercent===null?'chưa đo được':`${value.cpu.utilizationPercent}%`;
+ const memory=`RAM đang dùng ${value.memory.usedMiB}/${value.memory.totalMiB} MiB (${value.memory.usedPercent}%), còn ${value.memory.freeMiB} MiB`;
+ const gpu=Array.isArray(value.gpu)&&value.gpu.length?value.gpu.map(item=>`${item.name}: GPU ${item.utilizationPercent}%, VRAM ${item.usedMiB}/${item.totalMiB} MiB`).join('; '):'chưa đọc được số liệu GPU/VRAM từ nvidia-smi';
+ const text=`CPU ${cpu}, ${value.cpu.logicalCores} luồng logic; ${memory}; ${gpu}.`;
+ return voice?text:text.replace('; ', '\n').replace(/; /g,'\n');
 }
 function parseSnapshot(raw,scope) {
  const parsed=JSON.parse(String(raw).replace(/^\uFEFF/,'').trim());
@@ -206,5 +254,8 @@ function register({ctx,addObservation}) {
  {args:{scope:'windows'},description:'Liệt kê ứng dụng hoặc cửa sổ đang mở trên máy tính hiện tại',examples:['Liệt kê các cửa sổ đang mở','Máy tính đang mở những ứng dụng nào','Cho tôi biết các ứng dụng đang mở','What windows are open']},
  {args:{scope:'controls'},description:'Đọc tên và loại điều khiển ngữ nghĩa đang hiển thị trong cửa sổ hiện tại; bỏ qua nội dung trường nhập và tài liệu',examples:['Cho tôi biết những nút và điều khiển nào đang hiển thị trong cửa sổ hiện tại','Những thành phần giao diện nào có thể tương tác','What controls are available in the active window']}
  ],execute:async ({scope})=>reader?format(await reader(scope),{voice:ctx.voice===true}):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
+ addObservation({name:'system_resources',schema:{type:'object',properties:{},required:[],additionalProperties:false},match:matchSystemResources,intents:[
+  {args:{},description:'Đo nhanh mức sử dụng CPU, RAM và GPU/VRAM hiện tại trên máy',examples:['Kiểm tra tài nguyên máy đang sử dụng','Máy tính còn bao nhiêu RAM và VRAM','Đọc mức dùng CPU và bộ nhớ hiện tại','Check current CPU, RAM, GPU and VRAM usage','How much memory is available on this computer']}
+ ],match:input=>matchSystemResources(input)?{}:null,execute:async()=>formatSystemResources(await readSystemResources({signal:ctx.signal}),{voice:ctx.voice===true})});
 }
-module.exports=Object.assign(register,{match,observe,parseSnapshot,parseAllowedPids,format,displayApps,SCHEMA});
+module.exports=Object.assign(register,{match,matchSystemResources,readSystemResources,formatSystemResources,observe,parseSnapshot,parseAllowedPids,format,displayApps,SCHEMA});

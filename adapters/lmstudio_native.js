@@ -52,6 +52,26 @@ function createLmStudioNativeAdapter(config,{fetchImpl=globalThis.fetch,allowedR
    else if(event.type==='chat.end'){
     const result=event.result||{};finishReason=result.finish_reason||result.stop_reason||null;
     const stats=result.stats||{};usage={inputTokens:Number(stats.input_tokens)||0,completionTokens:Number(stats.total_output_tokens)||0,reasoningTokens:Number(stats.reasoning_output_tokens)||0,tokensPerSecond:Number(stats.tokens_per_second)||0,timeToFirstTokenSeconds:Number(stats.time_to_first_token_seconds)||0};
+    // LM Studio documents chat.end.result.output as the authoritative
+    // aggregate response. Recover visible text if a compatible runtime omits
+    // message.delta events, while never exposing reasoning or tool payloads.
+    if(Array.isArray(result.output)){
+     const messages=[];
+     for(const item of result.output){
+      if(item?.type==='message'){
+       if(typeof item.content==='string')messages.push(item.content);
+       else if(Array.isArray(item.content))messages.push(item.content.map(part=>part?.type==='text'&&typeof part.text==='string'?part.text:'').join(''));
+      }else if(item?.type==='reasoning')reasoningChars+=typeof item.content==='string'?item.content.length:0;
+      else if(item?.type==='tool_call')toolEvents++;
+     }
+     if(!visible.trim()){
+      visible=messages.join('');
+      if(visible.trim()){
+       firstVisibleMs=Math.round(performance.now()-start);
+       onChunk?.(visible);
+      }
+     }
+    }
    }
   };
   for await(const bytes of response.body){buffer+=decoder.decode(bytes,{stream:true});let nl;while((nl=buffer.indexOf('\n'))>=0){takeLine(buffer.slice(0,nl).trimEnd());buffer=buffer.slice(nl+1);}}

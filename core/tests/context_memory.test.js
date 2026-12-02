@@ -39,10 +39,31 @@ test('memory voice uses shared persona and spoken style without a fixed answer l
  let messages;const s=service('root',{chat:async m=>{messages=m;return {content:'Tôi sẽ xem xét.'}},cleanAnswer:x=>x,compactVoiceAnswer:x=>x});
  const answer=await s.answerFromMemory('Cậu nghĩ sao?', [{file:'projects.md',line:2,text:'Atlas runs locally.'}], [], true);
  assert.equal(answer,'Tôi sẽ xem xét.');
- assert.match(messages[0].content,/trợ lý riêng của cậu chủ/);
+ assert.match(messages[0].content,/quản gia riêng của cậu chủ/);
  assert.match(messages[1].content,/Câu trả lời được đọc thành tiếng; dùng câu văn tự nhiên/);
  assert.doesNotMatch(messages[1].content,/1–3 câu|mặc định trả lời ngắn/);
  assert.match(messages[1].content,/Chỉ trả lời bằng thông tin được chứng minh trực tiếp/);
+});
+test('questions about the user’s current emotional state use memory evidence rather than model guesses',()=>{
+ const {memoryQuestionKind}=service('root');
+ assert.equal(memoryQuestionKind('Hôm nay tôi thấy thế nào?'),'strong');
+ assert.equal(memoryQuestionKind('Tâm trạng của tôi bây giờ ra sao?'),'strong');
+ assert.equal(memoryQuestionKind('How am I feeling today?'),'strong');
+ assert.equal(memoryQuestionKind('Vì sao lá rụng đổi màu vào mùa thu?'),false);
+});
+
+test('natural project inventory questions enter the Memory evidence route',()=>{
+ const {memoryQuestionKind,isMemoryInventoryQuestion}=service('root');
+ const prompts=[
+  'Dự án của chúng ta đang sử dụng những công nghệ gì?',
+  'What technologies does our project use?',
+  'Những thành phần nào đang có trong hệ thống hiện tại?'
+ ];
+ for(const prompt of prompts){
+  assert.equal(isMemoryInventoryQuestion(prompt),true,prompt);
+  assert.equal(memoryQuestionKind(prompt),'strong',prompt);
+ }
+ assert.equal(memoryQuestionKind('Công nghệ SQLite dùng để làm gì?'),false);
 });
 
 test('lexical conditioning uses source files, refreshes edits, and never calls embedding',async()=>{
@@ -55,6 +76,24 @@ test('lexical conditioning uses source files, refreshes edits, and never calls e
    fs.writeFileSync(p,'- Polaris uses PostgreSQL\n');
    assert.deepEqual((await m.peekMemory('Polaris')).map(e=>e.text),['Polaris uses PostgreSQL']);assert.equal(reads,2); // changed source refreshed; absent journal is not repeatedly queried
    fs.unlinkSync(p);assert.deepEqual(await m.peekMemory('Polaris'),[]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('project inventory questions retrieve all matching trusted evidence beyond the ordinary top K',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ben-memory-inventory-'));fs.mkdirSync(path.join(root,'memory'));
+ const query='Dự án của chúng ta đang sử dụng những công nghệ gì?';
+ const facts=['Node.js','Express','SQLite','LM Studio','Qwen3-4B','MCP','Whisper','Windows UI Automation'].map(name=>`Dự án chúng ta sử dụng ${name}.`);
+ fs.writeFileSync(path.join(root,'memory','projects.md'),facts.map(text=>'- '+text).join('\n')+'\n');
+ fs.writeFileSync(path.join(root,'memory','change_history.jsonl'),facts.map(newText=>JSON.stringify({file:'projects.md',newText,source_type:'user_confirmed'})+'\n').join(''));
+ const stop=new Set(['những','chúng','ta','đang','gì','của','các']);
+ const tokens=text=>String(text).toLocaleLowerCase('vi').normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter(x=>x.length>=2&&!stop.has(x));
+ const s=service(root,{keywordScore:(q,t)=>{const a=[...new Set(tokens(q))],b=new Set(tokens(t));return a.length?a.filter(x=>b.has(x)).length/a.length:0;},readMemoryFile:async p=>fs.promises.readFile(path.join(root,p),'utf8')});
+ try{
+  const hits=await s.peekMemory(query);
+  assert.equal(s.isMemoryInventoryQuestion(query),true);
+  assert.equal(hits.length,8);
+  assert.ok(hits.every(hit=>hit.source_type==='user_confirmed'));
+  assert.ok(hits.some(hit=>hit.text.includes('Whisper')));
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 

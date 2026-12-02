@@ -8,13 +8,14 @@ const {pipeline}=require('node:stream/promises');
 const Bridge = require("../core/bridge");
 const {createPersistentTaskManager}=require('../core/persistent_task_manager');
 const {requestedWeb,prohibitedIntent}=require('../core/tool_agent');
+const {resolveTaskStateDir}=require('./task_state_path');
 const port = Number(process.env.JARVIS_PORT || 3876);
 const host = "127.0.0.1"; // Không bao giờ bind 0.0.0.0 mặc định
 const mediaRoot=path.resolve(process.env.JARVIS_MEDIA_TEMP_ROOT||path.join(os.tmpdir(),'ben-media-uploads'));
 fs.mkdirSync(mediaRoot,{recursive:true});
 const bridge = new Bridge();
 bridge.start();
-const taskManager=createPersistentTaskManager({bridge,stateDir:process.env.JARVIS_TASK_STATE_DIR||path.join(process.env.LOCALAPPDATA||os.homedir(),'BEN','action_tasks'),authorize:text=>requestedWeb(text)&&!prohibitedIntent(text)});
+const taskManager=createPersistentTaskManager({bridge,stateDir:resolveTaskStateDir(),authorize:text=>requestedWeb(text)&&!prohibitedIntent(text)});
 void taskManager.initialize().catch(error=>console.error('[TASK MANAGER] Persistence unavailable:',error.message));
 const voiceTurns=[];
 let voiceSeq=0;

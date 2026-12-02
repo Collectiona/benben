@@ -22,6 +22,8 @@ function cleanAnswer(content) {
         .replace(/<think>[\s\S]*?<\/think>/gi, "")
         .replace(/<think>[\s\S]*$/gi, "")
         .replace(/<\/think>/gi, "")
+        .replace(/<(?:tool_call|function_call)\b[^>]*>[\s\S]*?(?:<\/(?:tool_call|function_call)\s*>|$)/gi, "")
+        .replace(/<\/(?:tool_call|function_call)\s*>/gi, "")
         .trim();
 }
 
@@ -80,19 +82,24 @@ function createLocalModelAdapter(CONFIG) {
     if (capabilities.protocol !== 'openai-chat-completions') throw new ModelCapabilityError(`Protocol ${capabilities.protocol} requires a compatible adapter.`);
     const templateKwargs = CONFIG.chatTemplateKwargs || {};
     const requestTemplateOptions = Object.keys(templateKwargs).length ? {chat_template_kwargs:templateKwargs} : {};
-    const boundedTokens = requested => Math.min(Math.max(1,Number(requested) || CONFIG.maxTokens),CONFIG.maxTokens || capabilities.contextWindowTokens || 512);
+    const boundedTokens = (requested, allowContextBudget = false) => {
+        const configuredLimit=CONFIG.maxTokens || capabilities.contextWindowTokens || 512;
+        const contextLimit=Math.max(1,(Number(capabilities.contextWindowTokens)||configuredLimit)-256);
+        const limit=allowContextBudget?contextLimit:configuredLimit;
+        return Math.min(Math.max(1,Number(requested)||configuredLimit),limit);
+    };
     function assertInputCapabilities(messages) {
         if(containsImage(messages)&&capabilities.vision!==true)
             throw new ModelCapabilityError('Image input is disabled for the configured model profile. No multimodal request was sent.');
     }
-async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, signal = undefined } = {}) {
+async function chat(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, allowContextBudget = false, signal = undefined } = {}) {
     assertInputCapabilities(messages);
     if (tools.length && !capabilities.toolCalling) throw new ModelCapabilityError('Tool calling is disabled for the configured model profile. No tool request was sent.');
     const body = {
         model: CONFIG.model,
         messages: normalizeMessages(messages),
         temperature,
-        max_tokens: boundedTokens(maxTokens),
+        max_tokens: boundedTokens(maxTokens,allowContextBudget),
         ...requestTemplateOptions
     };
 
@@ -180,17 +187,44 @@ function createThinkFilter() {
     };
 }
 
+// Suppress unstructured tool-call payloads before they reach Chat or Voice.
+// Structured calls remain in message.tool_calls and are handled by Agent Core.
+function createPrivateTagFilter() {
+    const tags=['tool_call','function_call'];
+    let active='',pending='';
+    return {
+        push(token){
+            let text=pending+token;pending='';let out='';
+            while(text.length){
+                if(active){
+                    const close=`</${active}>`;const end=text.toLowerCase().indexOf(close);
+                    if(end<0){pending=partialTagSuffix(text,close);return out;}
+                    text=text.slice(end+close.length);active='';continue;
+                }
+                const matches=tags.map(tag=>({tag,index:text.toLowerCase().indexOf(`<${tag}>`)})).filter(x=>x.index>=0).sort((a,b)=>a.index-b.index);
+                if(!matches.length){
+                    const suffix=tags.map(tag=>partialTagSuffix(text,`<${tag}>`)).sort((a,b)=>b.length-a.length)[0]||'';
+                    out+=text.slice(0,text.length-suffix.length);pending=suffix;return out;
+                }
+                const next=matches[0];out+=text.slice(0,next.index);text=text.slice(next.index+next.tag.length+2);active=next.tag;
+            }
+            return out;
+        },
+        flush(){const rest=active?'':pending;active='';pending='';return rest;}
+    };
+}
+
 // Stream token từ LM Studio. onChunk nhận từng đoạn văn bản hiển thị (đã lọc <think>).
 // signal (AbortSignal) hủy request HTTP tới LM Studio ngay lập tức.
-async function chatStream(messages, { temperature = 0.2, maxTokens = CONFIG.maxTokens, onChunk = null, onDiagnostic = null, signal = undefined } = {}) {
+async function chatCompletionStream(messages, { tools = [], forceTool = false, temperature = 0.2, maxTokens = CONFIG.maxTokens, allowContextBudget = false, onChunk = null, onDiagnostic = null, signal = undefined } = {}) {
     assertInputCapabilities(messages);
-    const requestedTokens=boundedTokens(maxTokens);
+    if (tools.length && !capabilities.toolCalling) throw new ModelCapabilityError('Tool calling is disabled for the configured model profile. No tool request was sent.');
+    const requestedTokens=boundedTokens(maxTokens,allowContextBudget);
     if (!capabilities.streaming) {
-        const message=await chat(messages,{temperature,maxTokens:requestedTokens,signal});
+        const message=await chat(messages,{tools,forceTool,temperature,maxTokens:requestedTokens,allowContextBudget,signal});
         if (message.content) onChunk?.(message.content);
         onDiagnostic?.({modelId:message.modelId,requestedTokens,finishReason:message.finishReason,usage:message.usage,reasoningChars:0,eventCount:0,contentChars:message.content.length,fallback:true,streaming:false});
-        if (!message.content) throw new ModelOutputError('Configured non-streaming model returned no visible answer.',{modelId:message.modelId,finishReason:message.finishReason});
-        return message.content;
+        return message;
     }
     const response = await fetch(CONFIG.chatUrl, {
         method: "POST",
@@ -201,25 +235,36 @@ async function chatStream(messages, { temperature = 0.2, maxTokens = CONFIG.maxT
             temperature,
             max_tokens: requestedTokens,
             stream: true,
+            ...(tools.length?{tools,tool_choice:forceTool?'required':'auto'}:{}),
             ...requestTemplateOptions,
         }),
         signal,
     });
     if (!response.ok) throw new Error(`Local model streaming lỗi ${response.status}: ${await response.text()}`);
-    if (!response.body) throw new Error("LM Studio không trả về stream");
+    if (!response.body) {
+        const message=normalizeResponse(await response.json(),CONFIG);
+        if(message.content)onChunk?.(message.content);
+        onDiagnostic?.({modelId:message.modelId,requestedTokens,finishReason:message.finishReason,usage:message.usage,reasoningChars:0,eventCount:0,contentChars:message.content.length,fallback:true,streaming:false,toolCalls:message.tool_calls.length});
+        return message;
+    }
 
     const decoder = new TextDecoder("utf-8");
     const filter = createThinkFilter();
+    const privateFilter=createPrivateTagFilter();
     let buffer = "";
     let visible = "";
     let finishReason = null;
     let usage = null;
     let reasoningChars = 0;
     let eventCount = 0;
+    const streamedCalls=new Map();
+    let legacyCall=null;
     const emit = (text) => {
         if (!text) return;
-        visible += text;
-        onChunk?.(text);
+        const safe=privateFilter.push(text);
+        if(!safe)return;
+        visible += safe;
+        onChunk?.(safe);
     };
     const takeLine = (line) => {
         if (!line.startsWith("data:")) return;
@@ -235,6 +280,19 @@ async function chatStream(messages, { temperature = 0.2, maxTokens = CONFIG.maxT
         const choice = payload.choices?.[0];
         const delta = choice?.delta;
         for (const key of ['reasoning_content','reasoning','analysis']) if (typeof delta?.[key] === 'string') reasoningChars += delta[key].length;
+        if(Array.isArray(delta?.tool_calls))for(const part of delta.tool_calls){
+            const index=Number.isInteger(part?.index)?part.index:streamedCalls.size;
+            const current=streamedCalls.get(index)||{id:'',type:'function',function:{name:'',arguments:''}};
+            if(typeof part?.id==='string')current.id=part.id;
+            if(typeof part?.function?.name==='string')current.function.name+=part.function.name;
+            if(typeof part?.function?.arguments==='string')current.function.arguments+=part.function.arguments;
+            streamedCalls.set(index,current);
+        }
+        if(delta?.function_call){
+            legacyCall||={id:'',type:'function',function:{name:'',arguments:''}};
+            if(typeof delta.function_call.name==='string')legacyCall.function.name+=delta.function_call.name;
+            if(typeof delta.function_call.arguments==='string')legacyCall.function.arguments+=delta.function_call.arguments;
+        }
         finishReason = choice?.finish_reason ?? choice?.stop_reason ?? payload.stop_reason ?? finishReason;
         if (payload.usage) usage = {
             promptTokens:Number(payload.usage.prompt_tokens)||0,
@@ -256,27 +314,39 @@ async function chatStream(messages, { temperature = 0.2, maxTokens = CONFIG.maxT
     buffer += decoder.decode();
     if (buffer.trim()) takeLine(buffer.trim());
     emit(filter.flush());
+    emit(privateFilter.flush());
 
-    let result = cleanAnswer(visible);
-    onDiagnostic?.({modelId:CONFIG.model,requestedTokens,finishReason,usage,reasoningChars,eventCount,contentChars:result.length,fallback:false,streaming:true});
-    if (!result) {
+    const calls=[...streamedCalls.values()];if(legacyCall)calls.push(legacyCall);
+    const result = cleanAnswer(visible);
+    if (!result&&!calls.length) {
+        onDiagnostic?.({modelId:CONFIG.model,requestedTokens,finishReason,usage,reasoningChars,eventCount,contentChars:0,fallback:false,streaming:true});
         // Some runtimes emit reasoning but no visible content before the token limit.
         // Retry once with the configured output budget; never promote reasoning to answer text.
-        const fallbackTokens = boundedTokens(Math.max(CONFIG.maxTokens || requestedTokens, requestedTokens));
+        const fallbackTokens = boundedTokens(Math.max(CONFIG.maxTokens || requestedTokens, requestedTokens),allowContextBudget);
         console.warn("[MODEL STREAM] no visible content; retrying locally with configured token budget");
-        const fallback = await chat(messages, { maxTokens: fallbackTokens, signal });
-        result = cleanAnswer(fallback.content || "");
-        if (!result) {
+        const fallback = await chat(messages, { tools,forceTool,temperature,maxTokens: fallbackTokens,allowContextBudget,signal });
+        const fallbackContent = cleanAnswer(fallback.content || "");
+        if (!fallbackContent&&!fallback.tool_calls.length) {
             throw new ModelOutputError("LM Studio không trả về nội dung hiển thị sau khi thử lại với ngân sách cấu hình.", {
                 modelId:fallback.modelId || CONFIG.model, requestedTokens, retryTokens:fallbackTokens,
                 finishReason:fallback.finishReason || finishReason, usage:fallback.usage || usage,
                 reasoningChars, eventCount
             });
         }
-        onDiagnostic?.({modelId:fallback.modelId || CONFIG.model,requestedTokens,retryTokens:fallbackTokens,finishReason:fallback.finishReason || finishReason,usage:fallback.usage || usage,reasoningChars,eventCount,contentChars:result.length,fallback:true,streaming:true});
-        onChunk?.(result);
+        onDiagnostic?.({modelId:fallback.modelId || CONFIG.model,requestedTokens,retryTokens:fallbackTokens,finishReason:fallback.finishReason || finishReason,usage:fallback.usage || usage,reasoningChars,eventCount,contentChars:fallbackContent.length,fallback:true,streaming:true});
+        if(fallbackContent)onChunk?.(fallbackContent);
+        return {...fallback,content:fallbackContent};
     }
-    return result;
+    const tool_calls=tools.length?normalizeToolCalls({tool_calls:calls}):[];
+    onDiagnostic?.({modelId:CONFIG.model,requestedTokens,finishReason,usage,reasoningChars,eventCount,contentChars:result.length,fallback:false,streaming:true,toolCalls:tool_calls.length});
+    return {role:'assistant',content:result,tool_calls,finishReason,usage,modelId:CONFIG.model,hasReasoning:reasoningChars>0};
+}
+
+async function chatStream(messages,options={}){
+    const message=await chatCompletionStream(messages,options);
+    if(message.tool_calls?.length)throw new ModelOutputError('Streaming response returned a tool call where text-only output was requested.',{modelId:message.modelId,finishReason:message.finishReason});
+    if(!message.content)throw new ModelOutputError('Configured streaming model returned no visible answer.',{modelId:message.modelId,finishReason:message.finishReason});
+    return message.content;
 }
 
 async function embedTexts(texts, prefix, {signal=undefined} = {}) {
@@ -320,6 +390,6 @@ async function embedTexts(texts, prefix, {signal=undefined} = {}) {
 }
 
 
-return {chat, chatStream, embedTexts, ModelOutputError, ModelCapabilityError, createThinkFilter};
+return {chat, chatStream, chatCompletionStream, embedTexts, ModelOutputError, ModelCapabilityError, createThinkFilter, createPrivateTagFilter};
 }
 module.exports = {createLocalModelAdapter, normalizeResponse, normalizeToolCalls, textContent, ModelCapabilityError};

@@ -62,9 +62,28 @@ function createVisionRuntime({config,schedule,fetchImpl=globalThis.fetch,modelKe
     const model=nativeAvailable
      ? createLmStudioNativeAdapter(visionConfig,{allowedReasoningOptions:acquired.reasoningOptions})
      : createLocalModelAdapter(visionConfig);
+    const diagnostic=details=>{
+     if(process.env.JARVIS_DEBUG!=='1')return;
+     const safe={
+      protocol:details?.protocol||visionConfig.modelCapabilities.protocol,
+      finishReason:typeof details?.finishReason==='string'?details.finishReason:null,
+      requestedTokens:Number.isFinite(details?.requestedTokens)?details.requestedTokens:null,
+      reasoningChars:Number.isFinite(details?.reasoningChars)?details.reasoningChars:0,
+      eventCount:Number.isFinite(details?.eventCount)?details.eventCount:0,
+      contentChars:Number.isFinite(details?.contentChars)?details.contentChars:0,
+      toolEvents:Number.isFinite(details?.toolEvents)?details.toolEvents:0,
+      fallback:details?.fallback===true,
+      streaming:details?.streaming!==false
+     };
+     console.log('[VISION MODEL DIAGNOSTIC]',JSON.stringify(safe));
+    };
+    const chatStream=model.chatStream
+     ? (messages,options={})=>model.chatStream(messages,{...options,onDiagnostic:diagnostic})
+     : undefined;
+    const chat=(messages,options={})=>model.chat(messages,{...options,onDiagnostic:diagnostic});
     const adapter=createMultimodalAdapter({
-     chat:model.chat,
-     chatStream:model.chatStream,
+     chat,
+     chatStream,
      capabilities:visionConfig.modelCapabilities,
      transcribeAudio,
      maxVideoBytes:32*1024*1024,

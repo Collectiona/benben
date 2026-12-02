@@ -102,6 +102,8 @@ function createWebAccess({chromium,searchTemplate='https://html.duckduckgo.com/h
         await validatePublicUrl(url,{lookup});
         const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});
         if(!response)throw new Error('Trang không trả về phản hồi HTTP.');
+        const status=response.status();
+        if(!Number.isInteger(status)||status<200||status>=400)throw new Error(`Public page returned HTTP ${status}; its body was not admitted as verified source text.`);
         await validatePublicUrl(page.url(),{lookup});
         await page.locator('body').waitFor({state:'attached',timeout:5000});
         return {url:page.url(),title:(await page.title()).slice(0,300),text:(await page.locator('body').innerText({timeout:5000})).slice(0,maxText)};

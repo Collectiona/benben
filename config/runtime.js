@@ -17,6 +17,8 @@ if (templateRaw) {
 }
 const requestedAgentSteps = Number(env.JARVIS_AGENT_MAX_STEPS);
 const maxAgentSteps = Number.isInteger(requestedAgentSteps) ? Math.min(8,Math.max(1,requestedAgentSteps)) : 3;
+const requestedWebSteps = Number(env.JARVIS_WEB_AGENT_MAX_STEPS);
+const maxWebAgentSteps = Number.isInteger(requestedWebSteps) ? Math.min(8,Math.max(1,requestedWebSteps)) : 8;
 return {
     chatUrl: env.JARVIS_LM_CHAT_URL || "http://127.0.0.1:1234/v1/chat/completions",
     embeddingsUrl: env.JARVIS_LM_EMBED_URL || "http://127.0.0.1:1234/v1/embeddings",
@@ -34,6 +36,7 @@ return {
     }),
     projectDir: env.JARVIS_PROJECT_DIR || projectDir,
     maxAgentSteps,
+    maxWebAgentSteps,
     maxTokens,
     extractMaxTokens: 400,
     historyTurns: 6,

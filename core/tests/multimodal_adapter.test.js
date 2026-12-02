@@ -45,6 +45,8 @@ test('video pipeline bounds and timestamps sampled frames, carries transcript, a
   assert.deepEqual(seekTimes,[0,32.592,65.183]);
   assert.deepEqual(result.frames.map(frame=>frame.seconds),[0,32.592,65.183]);
   assert.match(sent[0].content,/Transcript segments are automatic, possibly inaccurate, and coarse/);
+  assert.match(sent[0].content,/Compare each pair of consecutive visual samples/);
+  assert.match(sent[0].content,/describe the observed movement as a transition bounded by those timestamps/);
   assert.match(sent[0].content,/Keep visual and audio timelines separate/);
   assert.match(sent[0].content,/Never assign or move a transcript segment to a scene based on its wording/);
   assert.match(sent[0].content,/gaps do not prove silence/);

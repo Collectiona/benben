@@ -2,7 +2,8 @@
 const {test,mock}=require('node:test');
 const assert=require('node:assert/strict');
 const Bridge=require('../bridge');
-test('bridge forwards allowlisted logs only',()=>{const b=new Bridge();const seen=[];const m=mock.method(console,'log',x=>seen.push(x));try{b.handleLine('[COMPUTER EXECUTE] open_note');b.handleLine('[WINDOW FOCUS] notepad.exe OK');b.handleLine('private unrelated text');assert.deepEqual(seen,['[COMPUTER EXECUTE] open_note','[WINDOW FOCUS] notepad.exe OK']);}finally{m.mock.restore();}});
+test('bridge forwards allowlisted logs only',()=>{const b=new Bridge();const seen=[];const m=mock.method(console,'log',x=>seen.push(x));try{b.handleLine('[COMPUTER EXECUTE] open_note');b.handleLine('[WINDOW FOCUS] notepad.exe OK');b.handleLine('[VISION MODEL DIAGNOSTIC] {"contentChars":0}');b.handleLine('private unrelated text');assert.deepEqual(seen,['[COMPUTER EXECUTE] open_note','[WINDOW FOCUS] notepad.exe OK','[VISION MODEL DIAGNOSTIC] {"contentChars":0}']);}finally{m.mock.restore();}});
+test('informational MCP stderr does not mark a live Core as failed',()=>{const b=new Bridge();b.captureStderr(Buffer.from('Secure MCP Filesystem Server running on stdio'));assert.equal(b.lastError,'');b.ready=true;b.child={};b.died(new Error('Core process exited.'));assert.equal(b.ready,false);assert.equal(b.lastError,'Core process exited.');});
 test('bridge carries stream intent through the local core protocol and cancels the request',async()=>{
  const writes=[];const b=new Bridge();b.ready=true;b.child={stdin:{write:value=>writes.push(value)}};
  const job=b.submit({text:'synthetic stream request',stream:true,onChunk:()=>{}});

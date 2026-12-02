@@ -298,3 +298,106 @@ Kiểm tra `git status` trước khi làm việc. Giữ nguyên `data/`; không 
 - Confirmation đầu tiên không còn pending khi gửi sau thời gian chờ; không action nào chạy trong lần đó. Plan được tạo lại với cùng tham số, xác nhận ngay và thành công. Root cause của nonce đầu chưa được chứng minh (TTL hoặc state lifecycle); log chẩn đoán chỉ ghi pending/match/expired, không ghi token/payload.
 - Full regression mới: 181 tests, 180 pass, 0 fail, 1 skip (quyền symlink Windows); 48 targeted Computer/Agent tests pass; syntax checks và `git diff --check` pass.
 - Trạng thái vẫn chưa nghiệm thu đầy đủ: phục hồi action khi ứng dụng đóng/đổi giữa các bước, Voice microphone/loa, video temporal/audio holdout, sandbox/code execution/tool creation vẫn còn thiếu hoặc tạm hoãn theo yêu cầu.
+
+
+## Tiếp tục xử lý launcher/production và adapter native (2026-12-02)
+
+- Xác minh bằng host-token: LM Studio thực sự listen tại 127.0.0.1:1234 và inventory báo Qwen3-4B loaded; kết nối localhost trong sandbox thường bị chặn. Production Core 127.0.0.1:3876 tại thời điểm bàn giao không listen. Không gửi hội thoại vào project production vì việc đó sẽ đọc Memory/History cá nhân.
+- Khởi chạy START_JARVIS.bat trên các cổng scratch; launcher, Core, Bridge/MCP và frontend đã lên. Chat/Voice NDJSON live với Qwen3-4B: HTTP 200, chunk đầu 242/121 ms, hoàn tất 1247/702 ms; chunks ghép khớp câu trả lời cuối, không lộ reasoning hoặc tool arguments. Web Search live đọc 3 trang riêng và citation gate chấp nhận URL đã xác minh; độ trễ 43.5 giây. Memory live trên fixture ASCII có provenance user_confirmed trả đủ 8 công nghệ trong 1109 ms; phép thử fixture tiếng Việt đầu tiên bị shell làm hỏng UTF-8, không phải lỗi sản phẩm.
+- Sửa có phạm vi nhỏ: chỉ lượt tổng hợp Web được phép yêu cầu output budget tối đa 1024, vẫn bị chặn bởi context window; lượt hội thoại thông thường giữ giới hạn cấu hình. Bridge không còn đưa MCP startup stderr bình thường vào trường status.error; lỗi process/giao thức vẫn được giữ. LM Studio native adapter dùng message.delta khi có, và fallback sang message trong chat.end.result.output theo tài liệu chính thức khi thiếu delta; reasoning/tool output vẫn bị chặn.
+- Bằng chứng: full regression node --test core/tests/*.test.js = 211 tests, 210 pass, 0 fail, 1 skip; targeted adapter/Bridge 25/25 pass. Native aggregate fallback có mock tests; chưa chạy live VLM vì baseline Qwen chiếm 4218/6141 MiB VRAM và RAM khả dụng chỉ 4198/24277 MiB. Không tải VLM; Qwen không bị unload. Scratch task state cuối cùng được đặt riêng.
+- Ranh giới desktop: không chạy UI action trong kiểm tra này. Owner đã xác nhận action 841698d20cdd16ae trước đó, nhưng Core production đã tắt nên nonce trong bộ nhớ không còn; không tái tạo hoặc thực thi action khác. Computer Use multi-application vẫn cần preview/confirmation mới qua Core production.
+- Lưu ý an toàn kiểm thử: một số tiến trình scratch đầu tiên chỉ cô lập JARVIS_PROJECT_DIR nhưng chưa override JARVIS_TASK_STATE_DIR; app server mặc định nạp task state ở %LOCALAPPDATA%\BEN\action_tasks. Agent không gọi endpoint task, không đọc nội dung tệp hoặc log liên quan và đã dừng các Core còn sở hữu ngay khi phát hiện. Vì scheduler khởi tạo cùng server, không thể loại trừ việc tiến trình đã nạp hoặc xử lý tác vụ nền đã xếp hàng; chưa có bằng chứng xác định có tác vụ nào chạy. Tất cả lần chạy sau dùng task state scratch riêng. Không lặp lại cấu hình launch thiếu override này.
+- Còn mở: production 3876 vẫn dừng; không thể kiểm chứng hội thoại production mà không đọc Memory/History cá nhân. Live VLM/image/video chưa chạy do thiếu headroom tài nguyên; Code Execution/Tool Creation/Sandbox vẫn paused. Không tuyên bố hoàn tất bàn giao.
+
+
+## Chẩn đoán native VLM và lần regression kế tiếp (2026-12-02)
+
+- Phát hiện diagnostics của native adapter trước đây không đi qua multimodal stream wrapper, nên ca empty output chỉ trả lỗi mà không lưu được finish reason/số event. VisionRuntime nay truyền callback cho chat và chatStream; ở JARVIS_DEBUG=1 chỉ log protocol, finish reason và bộ đếm, không log nội dung. Bridge allowlist thêm đúng dòng diagnostic đó.
+- Bằng chứng: native stream reasoning-only được mô phỏng và trả EMPTY_MODEL_OUTPUT; log giữ finishReason=length, reasoningChars>0, contentChars=0 mà không chứa prompt hay reasoning. Bridge/Vision targeted 13/13 pass. Full regression 212 tests: 211 pass, 0 fail, 1 skip do quyền symlink Windows. Syntax checks và git diff --check pass.
+- Live LM Studio status cuối: chỉ Qwen3-4B loaded; không còn Core listener ở các cổng scratch được dùng. Production 3876 vẫn offline; không đọc dữ liệu production. Native VLM/image/video vẫn chưa live-verified vì hạn chế headroom đã ghi ở checkpoint trước.
+- Bước kế tiếp: tiếp tục từ checkpoint này; kiểm chứng production chỉ trong phạm vi không đọc Memory/History/task state cá nhân, và hoàn thiện các năng lực chưa nghiệm thu trước khi bàn giao.
+
+
+## Holdout video thÃ¡ng 12/2026 â€” tráº¡ng thÃ¡i khÃ´ng Ä‘á»§ dá»¯ liá»‡u Ä‘á»ƒ cháº¥m (2026-12-02)
+
+- Holdout cục bộ thứ hai đã chạy qua Core scratch `3906` với clip tổng hợp 8 giây, 8 frame; log an toàn xác nhận ffprobe 44 ms, trích frame 438 ms, VLM 21.984 ms, tổng 22.468 ms, 1.493 ký tự nội dung, 0 reasoning event và 0 tool event. Request kết thúc và các Core/VLM listener trong scratch đều đã dừng.
+- Output harness của lượt này bị cắt ở lớp công cụ và không có bản answer được lưu riêng; vì vậy không thể chấm đúng/sai về hướng chuyển động hay timestamp. Không chạy lặp lại vì LM Studio hiện không khả dụng trong runtime này. Kết quả chỉ xác minh đường ống media→VLM hoạt động, không xác minh chất lượng hiểu diễn biến.
+- Prompt video tổng quát hiện yêu cầu so sánh mẫu hình liên tiếp, mô tả dịch chuyển trong giới hạn timestamp mẫu, và không suy đoán chuyển động liên tục/ý định. Đây là hướng dẫn chung; vẫn cần clip holdout có ground truth và output được lưu để đánh giá chất lượng.
+- Regression đầy đủ sau thay đổi: `node --test --test-reporter=tap core/tests/*.test.js` — 212 tests, 211 pass, 0 fail, 1 skip (quyền tạo symlink trên Windows). `node --check` cho adapter/runtime và `git diff --check` pass.
+- Kiểm tra runtime cuối: không thấy process LM Studio/Node scratch hay listener ở 1234, 3876, 3904–3906; không có model PoC giữ trong phiên kiểm tra. Không khởi động production Core và không đọc Memory/History/task state cá nhân.
+- Owner đã xác nhận action preview `841698d20cdd16ae` ở lượt trước; Core giữ nonce đã dừng nên xác nhận đó không thể áp dụng lại. Không action desktop nào được thực thi hoặc tái tạo.
+- Cảnh báo an toàn còn hiệu lực: các lần khởi chạy scratch ban đầu thiếu `JARVIS_TASK_STATE_DIR` có thể đã đọc/đưa task nền từ store mặc định vào scheduler; không đọc task store hay xác định có task chạy. Các lần chạy sau đã dùng task state riêng. Giữ nguyên incident report trước đó.
+- Source vẫn chưa commit/stage; `data/` không được đọc/sửa/stage. Các mục nghiệm thu còn mở gồm production Core/Chat không đụng dữ liệu riêng, Computer Use đa ứng dụng ngoài fixture với xác nhận mới, đánh giá chất lượng video/âm thanh trên holdout có answer được lưu, Voice mic/loa, cùng sandbox/code execution/tool creation đang tạm hoãn.
+
+
+## Bổ sung kiểm chứng host-token và Core scratch thật (2026-12-02)
+
+- Kiểm tra localhost có cấp quyền host-token: LM Studio `GET /v1/models` trả HTTP 200; `lms ps` xác nhận chỉ `qwen3-4b` đang loaded/IDLE. LFM3-VL-2B và Qwen3.5-9B có trong danh sách cài đặt nhưng không loaded. Không load/unload model nào.
+- Khởi chạy `app/server.js` tại `3907` trong scratch mới; project, task state, media, temp và LOCALAPPDATA đều riêng; `JARVIS_SKIP_MCP=1`, auto-extraction/archive tắt, Computer Awareness tắt. Status HTTP 200: `ready=true, connected=true, busy=false, error=""`; root frontend HTTP 200. Không đọc Memory/History production.
+- Live Qwen qua Core: Chat NDJSON HTTP 200, 3 chunk, TTFC 180 ms, tổng 252 ms, đáp án `323`. Voice text-stream NDJSON HTTP 200, 13 chunk, TTFC 111 ms, tổng 342 ms, câu trả lời `17 multiplied by 19 equals 323.`. Cả hai kết thúc `done`; Core trở lại idle. Đây xác minh HTTP stream Core/Chat/Voice, không xác minh render trình duyệt, mic, âm thanh TTS hoặc MCP.
+- Dừng scratch Core bằng Ctrl-C, xác nhận listener `3907` đã đóng, rồi xóa đúng thư mục scratch do lượt kiểm thử này tạo sau khi xác minh đường dẫn nằm trong workspace. LM Studio vẫn giữ Qwen loaded. GPU sample sau test: 4183/6141 MiB, utilization 0%; RAM không đo được vì CIM bị từ chối, không suy diễn số liệu RAM.
+- Production Core `3876` không trả lời health check host-token; không gửi prompt/action vào production. `git show HEAD` xác nhận checkpoint commit `cf875e8` đã ghi một lần thực thi hai action trên fixture (“Save Draft”/“Mark Reviewed”) với hậu điều kiện thành công. Token `841698d20cdd16ae` thuộc một preview về sau; Core giữ nonce không còn chạy nên lần xác nhận sau đó chưa được tiêu thụ. Không lặp action đã hoàn tất và không tạo token thay Owner.
+- Sửa diễn giải checkpoint trước: câu “LM Studio hiện không khả dụng trong runtime này” chỉ phản ánh sandbox thường không truy cập localhost; host-token hiện truy cập được và Qwen đang hoạt động. Lượt video holdout trước vẫn không thể chấm chất lượng vì output text không được lưu.
+- Regression nguồn gần nhất vẫn là 212 bài (211 pass, 0 fail, 1 skip); trong lượt này không đổi source. `data/` vẫn không đọc/sửa/stage; không có file nào được stage/commit.
+
+
+## Cô lập persistent task state theo project override (2026-12-02)
+
+- Root cause của rủi ro test scratch đã được sửa trong `app/server.js`: trước đây task manager luôn mặc định sang LocalAppData/BEN/action_tasks, kể cả khi `JARVIS_PROJECT_DIR` trỏ tới scratch. Nay thứ tự là `JARVIS_TASK_STATE_DIR` rõ ràng → `<JARVIS_PROJECT_DIR>/data/action_tasks` nếu project override được đặt → giữ nguyên LocalAppData mặc định khi chạy project production mặc định. Không di chuyển/xóa store hiện hữu.
+- Thêm `app/task_state_path.js` và 4 unit tests cho explicit override, project isolation, production legacy path và home fallback.
+- Kiểm thử Core live sau sửa, với project scratch và `JARVIS_TASK_STATE_DIR` cố ý unset: status `ready=true, connected=true`; thư mục project `data/action_tasks` tồn tại, store trong `LOCALAPPDATA/BEN/action_tasks` không tồn tại. Dừng Core, xác nhận listener đóng và xóa đúng scratch do lượt này tạo.
+- `node --test --test-reporter=tap core/tests/*.test.js` sau sửa: 216 tests, 215 pass, 0 fail, 1 skip do quyền symlink Windows. `node --check` cho server/helper và `git diff --check` pass.
+- Đây là phòng ngừa cho lần chạy sau; không xác định liệu task nền nào đã được đọc/chạy trong các lần scratch cũ. Store cũ không được mở, liệt kê, sửa hay xóa. `data/` production không đọc/sửa/stage. Source vẫn chưa stage/commit.
+
+
+## Live holdout video có output được lưu để chấm (2026-12-02)
+
+- Dùng Core scratch `3909`, Qwen3-4B làm chat model và cấu hình vision `liquid/lfm3-vl-2b`. Runtime tự nạp VLM (acquire 3.302 s), xử lý clip holdout tổng hợp 8 s với 8 frame, không có audio track/transcript, rồi unload instance do chính nó tạo. LM Studio sau đó chỉ còn Qwen3-4B loaded; không unload model người dùng.
+- HTTP media stream trả 200, 269 chunk; first chunk 5.019 s, tổng client 9.585 s. Core timing: ffprobe 59 ms, frame extraction 455 ms, VLM 4.923 s, phần pipeline 5.439 s (không gồm thời gian acquire); diagnostic 0 reasoning chars/0 tool events. Không khẳng định latency client và pipeline là cùng một khoảng đo.
+- Chấm theo clip đã tạo: model nhận ra red circle đi sang phải và green triangle xuất hiện gần 5.36 s (cut thực khoảng 5.5 s), nhưng nói blue square “remains stationary”; các frame holdout ở những thời điểm kế tiếp cho thấy square đổi vị trí theo trục dọc. Kết luận: **FAIL khả năng theo dõi đầy đủ diễn biến/chuyển động**, dù nhận đúng một phần thứ tự và mốc đổi cảnh. Không chỉnh prompt/evaluator để ép PASS.
+- Đây chỉ là video tổng hợp ngắn, không có âm thanh; không chứng minh hiểu video tự nhiên/dài hay lời thoại. Output đã được đọc để chấm và scratch chứa answer đã được xóa sau kiểm tra; video gốc tổng hợp nằm trong thư mục test trước đó.
+- Trước load RAM trống 5.777 MiB, GPU dùng 4.198/6.141 MiB; estimate-only 1.79 GiB. Sau unload, RAM trống 4.899 MiB, GPU dùng 3.487/6.141 MiB. Đây là hai sample trước/sau, không đủ để kết luận mức peak RAM/VRAM hay quy toàn bộ thay đổi cho VLM. Core scratch dừng, port 3909 đóng.
+- `data/` không đọc/sửa/stage. Production Core 3876 vẫn không phản hồi; không gửi dữ liệu vào runtime production. Qwen3-4B remains loaded.
+
+
+## Browser snapshot giới hạn kích thước và live docs holdout (2026-12-02)
+
+- Live run đầu với Qwen3-4B trên `https://nodejs.org/api/fs.html` mở được browser DOM, nhưng bị từ chối trước inference tiếp theo: Browser snapshot chứa cả `text` và `accessibility` đến 12k ký tự mỗi trường, trong khi direct read path gửi JSON thô và tool-result gate giới hạn 12k. `web_fetch` có serializer giới hạn riêng, nhưng `browser_open` không đi qua serializer đó. Đây là nguyên nhân được xác nhận bằng live output “kết quả vượt giới hạn xác minh”.
+- Sửa `core/tool_agent.js` để các browser snapshot (`browser_open`, follow-link và session snapshot) được thu gọn theo tỷ lệ text/accessibility trước gate; giữ nguyên URL, title, hai dạng evidence và marker truncation. Áp dụng serializer ở cả direct read path và bounded multi-step read path. `web_fetch` tiếp tục giữ marker riêng và bằng chứng URL đã fetch; citation gate không bị nới.
+- Thêm regression trong `core/tests/browser_action_agent.test.js` mô phỏng cả hai trường lớn, xác nhận payload dưới giới hạn, rồi yêu cầu fetch nguồn chính thức trước khi cho phép trả lời có citation. Browser/Agent targeted suite + unified agent: 49/49 pass.
+- Retest live cùng nguồn: Qwen gọi `browser_open` → `web_fetch` → trả lời; nội dung “không khai encoding thì readFile trả Buffer” đúng, nguồn Node.js chính thức được gắn và log `WEB CITATION CHECK {sources:1,citations:2,allVerified:true}`. 3 model calls, 10.335 s; chỉ GET public docs, không có side effect.
+- Full regression sau cùng: 217 tests, 216 pass, 0 fail, 1 skip (quyền symlink Windows). Syntax checks và `git diff --check` pass.
+- Cùng lượt đã sửa task-store isolation đã ghi ở mục trước. Không sửa permission, confirmation, Memory Evidence Gate hay giao thức MCP. Production Core 3876 hiện offline; exact preview confirmation token sau vẫn không dùng được nếu Core giữ nonce không còn. Checkpoint commit `cf875e8` đã xác minh một lần chạy hai thao tác fixture trước đó; không lặp action. `data/` không đọc/sửa/stage.
+- Trạng thái: branch `codex/ben-action-engine-20261202`, không có staged files; toàn bộ thay đổi hiện hữu vẫn uncommitted, không commit trong lượt này. Các giới hạn chưa đạt: video movement grounding (LFM bỏ sót chuyển động dọc), video/audio tự nhiên dài, Voice mic/loa, Computer Use recovery ngoài fixture, MCP/production integration và sandbox/code execution/tool creation đang paused.
+
+
+## Python Voice regression qua loopback fixture (2026-12-02)
+
+- Lệnh .venv/Scripts/python.exe -m unittest discover -s voice/tests đạt 69/69 test.
+- Lần đầu chạy dưới sandbox thường thất bại ở ephemeral 127.0.0.1:2777 với WinError 10013; các assert về streaming/cancel/playback phía sau là hệ quả server fixture không bind được. Chạy lại bộ test tương tự bằng host-token (chỉ loopback fixture) đạt toàn bộ; không truy cập production Core, LM Studio, microphone, loa hoặc task store.
+- Đây là regression logic Voice có fake playback, không chứng minh audio TTS thật qua loa/microphone. Source Voice không thay đổi trong lượt này.
+
+## Kiểm chứng VieNeu-TTS thật offline (2026-12-02)
+
+- Host-token xác nhận LM Studio tại `127.0.0.1:1234` còn phục vụ, Qwen3-4B `loaded`; BEN Core production `127.0.0.1:3876` không lắng nghe. Không khởi động production Core để tránh khởi tạo/đọc task state cá nhân. RAM trống khoảng 5949 MiB; GPU RTX 4050 dùng 4128/6141 MiB, util 0% trước PoC.
+- Kiểm tra dependency cài trong `.venv`: VieNeu-TTS 3.8.5; chữ ký `Vieneu(mode="v3turbo", **kwargs)` chuyển `backend` vào V3 Turbo, và source package xác nhận hỗ trợ `backend="onnx"`. Nghi ngờ bất tương thích ban đầu không được xác nhận.
+- Live PoC đặt `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, dùng model VieNeu cục bộ và preset `Hải Đăng`; tạo WAV thật 48 kHz, mono, PCM 16-bit, 2.88 giây trong 4.392 giây tổng (khởi tạo 2.740 giây). Không phát qua thiết bị, không dùng cloud/API, WAV nằm trong `TemporaryDirectory` và tự xóa.
+- Luồng `TTSCore` thật với cùng engine ONNX + player giả chỉ đọc header hoàn tất trạng thái `played` rồi `idle` trong 1.881 giây; WAV xác nhận 48 kHz/157440 frames/mono và thư mục tạm rỗng sau khi chạy. Đây chứng minh model inference và queue/synth pipeline, không chứng minh chất lượng nghe chủ quan hoặc loa/microphone thật.
+- Sau khi tiến trình Python kết thúc: RAM trống 5879 MiB (so với 5949 MiB trước PoC), GPU util 0%, VRAM 4183/6141 MiB (so với 4128 MiB trước); không còn tiến trình Python TTS. Chênh lệch snapshot nhỏ không chứng minh hoàn toàn không có ảnh hưởng hệ thống, nhưng không thấy model/worker lưu lại trong VRAM hay tiến trình.
+- Một lần chạy harness đầu đã tổng hợp xong nhưng lỗi encode stdout CP1252 khi in tên giọng có dấu; sửa encoding harness sang UTF-8 và chạy lại thành công. Không cần sửa production source.
+- Round-trip TTS→STT dùng `large-v3-turbo` đã có sẵn, với `JARVIS_VOICE_OFFLINE=1`, CPU/int8, không mic/loa: câu tổng hợp Unicode được nhận dạng lại chính xác (1 câu; exact match), tổng 15.078 giây, trong đó TTS 3.700 giây và khởi tạo STT 3.038 giây. Lượt đầu không hợp lệ vì PowerShell làm hỏng dấu tiếng Việt trong script stdin; lần chạy được chấp nhận dùng Unicode escape thuần ASCII. Đây chỉ là smoke test một câu, không đại diện độ chính xác thực tế chung.
+- Sau round-trip: RAM trống 5891 MiB, GPU util 0%, VRAM 4132/6141 MiB; không còn Python worker. Không có media output tồn tại ngoài thư mục tạm đã tự xóa.
+- Owner đã xác nhận mã `841698d20cdd16ae`, nhưng mã thuộc preview cũ; Core sở hữu nonce đã dừng. Không tái sử dụng/replay; không action desktop nào chạy trong lượt này. Nếu tiếp tục action cần preview mới và xác nhận mới.
+- Không có source/test/config production được sửa ở lượt này; không đọc/sửa/stage `data/`, history, memory, cache hay credentials. Thay đổi checkpoint chỉ là ghi nhận bằng chứng trong file tiến độ.
+
+## Launcher + Chat/Voice + media route live trên scratch (2026-12-02)
+
+- Khởi chạy đúng `START_JARVIS.bat` bằng host-token tại port riêng 3910; `JARVIS_PROJECT_DIR`, task state, media root và LocalAppData đều trỏ tới scratch; `JARVIS_SKIP_MCP=1`, auto-extract/archive/Computer Awareness/browser launch tắt. Không chạy `START_JARVIS_VOICE.bat` để tránh mở microphone. Không đọc dữ liệu production.
+- Launcher log: kiểm tra LM Studio, nhận diện Qwen3-4B, bắt đầu Core; `/api/status` `ready=true`, `connected=true`, `busy=false`; `unified-v1`, Adaptive Speech ON. GET frontend `/` trả HTTP 200.
+- Chat `/api/chat-stream`: HTTP 200, 13 chunks, TTFC 366 ms, tổng 642 ms; Qwen trả đúng `23 × 19 = 437`.
+- Voice `/api/voice-stream`: HTTP 200, 11 chunks, TTFC 245 ms, tổng 446 ms; Qwen trả đúng `25 + 17 = 42`. Đây là stream text của Voice qua Core, không phải microphone hoặc speaker.
+- Media `/api/media-stream`: ảnh PNG synthetic mới (640×360, vòng tròn đỏ bên trái, hình vuông xanh bên phải) trả HTTP 200; 32 chunks, TTFC 5.630 ms, tổng 6.869 ms; câu trả lời phân biệt đúng màu và vị trí. `/api/status` về idle; LM Studio xác nhận LFM3-VL-2B được unload và Qwen3-4B vẫn loaded. Timing media: acquire 5.063 giây, inference 957 ms. Không dùng ảnh cá nhân.
+- Tài nguyên: trước test 5891 MiB RAM trống, GPU 0%, VRAM 4132/6141 MiB; ngay sau model request GPU từng lấy mẫu 95%, sau khi Core dừng GPU về 0%, VRAM 4208/6141 MiB, Qwen loaded/LFM not-loaded. RAM sau test 4588 rồi 4654 MiB; giảm khoảng 1.2 GiB trong snapshot nhưng không quy được nguyên nhân (working set LM Studio không cho thấy tiến trình mới lớn). Đây chưa phải peak measurement.
+- Dừng Core bằng SIGTERM đúng PID sau khi xác minh process/port; health không còn trả lời, port 3910 đóng, media upload temp root rỗng. Đã xác minh và xóa đúng scratch `.tmp-launch-media-20261202` do lượt này tạo; scratch cũ và `data/` không đụng tới.
+- Bằng chứng này xác nhận launcher + route HTTP/stream + multimodal image inference trên state cô lập. Chưa phải Chat UI trình duyệt đã render, chưa kiểm tra ảnh chủ sở hữu gửi, chưa kiểm tra microphone/speaker, và chưa chứng minh hiệu năng dài hạn hay xử lý RAM sau nhiều media request.

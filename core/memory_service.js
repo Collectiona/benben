@@ -37,6 +37,7 @@ const STRONG_REF = vnWords([
 
 // Tham chiếu yếu: "tôi là/đang/thích..." có thể là hỏi chung. Chỉ tra bộ nhớ, không có kết quả thì trả lời thường.
 const WEAK_REF = /(?<![\p{L}\p{N}])tôi\s+(?:là|đang|thích|học|dùng|muốn|sống|làm)(?![\p{L}\p{N}])/iu;
+const SELF_STATE_QUERY = /(?<![\p{L}\p{N}])(?:tôi\s+(?:(?:hôm nay|bây giờ)\s+)?(?:đang\s+)?(?:cảm thấy|thấy)\s+(?:thế nào|ra sao|sao)|tâm trạng\s+(?:của\s+)?tôi\s+(?:(?:hôm nay|bây giờ)\s+)?(?:thế nào|ra sao)|how\s+(?:am\s+i\s+feeling|do\s+i\s+feel)|what(?:'s|\s+is)\s+my\s+mood)(?![\p{L}\p{N}])/iu;
 
 const QUESTION_WORD = vnWords([
     "là gì", "là ai", "ở đâu", "khi nào", "bao nhiêu", "như thế nào",
@@ -363,6 +364,14 @@ function isMemoryListQuestion(input) {
         /(?:bộ nhớ|đã lưu|đang lưu|ghi nhớ|memory|dự án)/iu.test(t);
 }
 
+function isMemoryInventoryQuestion(input){
+    const t=stripJarvisPrefix(input).toLocaleLowerCase('vi');
+    const listIntent=/(?:\bnhững\b|\bcác\b|\ball\b|\bwhat\b|\bwhich\b|\blist\b|liệt kê|kể ra)/iu.test(t);
+    const asksForSet=/(?:\bgì\b|\bnào\b|\bwhat\b|\bwhich\b|\buses?\b|\busing\b|\binclude\b|\bcontain\b|sử dụng|dùng|bao gồm|có)/iu.test(t);
+    const projectContext=/(?:\bdự án\b|\bhệ thống\b|\bproject\b|\bsystem\b|\bchúng ta\b|\bour\b)/iu.test(t);
+    return listIntent&&asksForSet&&projectContext;
+}
+
 function isMemorySourceQuestion(input) {
     const t = stripJarvisPrefix(input).toLocaleLowerCase("vi");
     if (isMemoryListQuestion(t)) return false;
@@ -398,9 +407,10 @@ function isQuestionLike(text) {
 function memoryQuestionKind(input) {
     const text = stripJarvisPrefix(input);
 
-    if (isBroadMemoryQuery(text) || isMemoryListQuestion(text)) return "strong";
+    if (isBroadMemoryQuery(text) || isMemoryListQuestion(text) || isMemoryInventoryQuestion(text)) return "strong";
     if (isMemorySourceQuestion(text)) return "strong";
     if (!isQuestionLike(text)) return false;
+    if (SELF_STATE_QUERY.test(text)) return "strong";
     if (STRONG_REF.test(text)) return "strong";
     // A question about a specific named project is a private-fact candidate,
     // unlike asking for a definition of "project" or general project advice.
@@ -516,7 +526,7 @@ function insufficientMemoryAnswer(query) {
 // Thuần: xếp hạng entry. Nếu queryVector null hoặc entry chưa có vector thì chỉ dùng từ khóa.
 // Evidence admission is conservative: a cosine score alone is not proof of
 // relevance. Lexical support is independent of the embedding rank.
-function rankEntries(query, entries, queryVector) {
+function rankEntries(query, entries, queryVector, limit=CONFIG.retrieveTopK) {
     const seen = new Set();
     const words = value=>String(value).normalize('NFC').toLocaleLowerCase('vi').match(/[\p{L}\p{N}]+/gu)||[];
     const q = words(query);
@@ -547,7 +557,7 @@ function rankEntries(query, entries, queryVector) {
             seen.add(key);
             return true;
         })
-        .slice(0,CONFIG.retrieveTopK);
+        .slice(0,Number.isSafeInteger(limit)&&limit>0?limit:CONFIG.retrieveTopK);
 }
 
 // Experimental semantic classification: same Nomic adapter, no generation,
@@ -671,8 +681,9 @@ async function peekMemory(query) {
         }
     }
     // Same retrieval thresholds, deduplication and top-K as the main service.
-    const ranked=rankEntries(query, entries, null);
-    const selected=boundedEvidence(ranked,1800);
+    const inventory=isMemoryInventoryQuestion(query);
+    const ranked=rankEntries(query, entries, null,inventory?entries.length:CONFIG.retrieveTopK);
+    const selected=boundedEvidence(ranked,inventory?3600:1800);
     if (process.env.JARVIS_DEBUG === '1') {
         console.log('[MEMORY STORE]',JSON.stringify({mode:'lexical',filesRead,filesExpected:MEMORY_FILES.length,entries:entries.length}));
         console.log('[MEMORY QUERY]',JSON.stringify({mode:'lexical',queryHash:textHash(query),hits:ranked.length,selected:selected.length,topKeyword:ranked[0]?.keyword??null,threshold:CONFIG.retrieveKeywordMin,phraseMin:CONFIG.retrievePhraseMin}));
@@ -700,7 +711,8 @@ async function searchMemory(query) {
         queryVector = null;
     }
 
-    const hits = rankEntries(query, vectorEntries, queryVector);
+    const inventory=isMemoryInventoryQuestion(query);
+    const hits = rankEntries(query, vectorEntries, queryVector,inventory?vectorEntries.length:CONFIG.retrieveTopK);
 
     console.log(`[Memory Retrieval] Tìm thấy ${hits.length} mục liên quan.`);
     if (process.env.JARVIS_DEBUG === '1') console.log('[MEMORY QUERY]',JSON.stringify({mode:'semantic',queryHash:textHash(query),hits:hits.length,embeddingUsed:!!queryVector,topSemantic:hits[0]?.semantic??null,topKeyword:hits[0]?.keyword??null,threshold:CONFIG.retrieveSemanticMin,admission:'lexical_supported',phraseMin:CONFIG.retrievePhraseMin}));
@@ -1570,6 +1582,7 @@ isMemoryQuestion,
 memoryQuestionKind,
 isBroadMemoryQuery,
 isMemoryListQuestion,
+isMemoryInventoryQuestion,
 listTopic,
 isSameAgentRuntimeFact,
 shouldExtract,

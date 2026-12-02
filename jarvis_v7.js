@@ -369,7 +369,7 @@ function executeLocalTool(name) {
 
 const baseModelAdapter = require("./adapters/local_model").createLocalModelAdapter(CONFIG);
 const modelScheduler = require("./core/model_scheduler").createModelScheduler(baseModelAdapter);
-const {chat, chatStream, embedTexts} = modelScheduler;
+const {chat, chatStream, chatCompletionStream, embedTexts} = modelScheduler;
 const {ModelOutputError, createThinkFilter} = baseModelAdapter;
 const visionRuntime=require('./core/vision_runtime').createVisionRuntime({
     config:CONFIG,
@@ -483,7 +483,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     if(background){
         const agent=require('./core/tool_agent');
         if(voiceMode||!agent.requestedWeb(userInput))throw Error('Background tasks are restricted to explicitly requested read-only web work.');
-        const ctx={chat,chatStream,onChunk:null,onEvidence,checkAbort:throwIfAborted,projectDir:CONFIG.projectDir,signal,voice:false,maxTokens:CONFIG.maxTokens,maxAgentSteps:CONFIG.maxAgentSteps,historyTokenBudget:CONFIG.historyTokenBudget,modelCapabilities:CONFIG.modelCapabilities,wantsFiles:false,wantsTime:false,memoryQuestion:()=>false,background:true};
+        const ctx={chat,chatStream,chatCompletionStream,onChunk:null,onEvidence,checkAbort:throwIfAborted,projectDir:CONFIG.projectDir,signal,voice:false,maxTokens:CONFIG.maxTokens,maxAgentSteps:CONFIG.maxAgentSteps,maxWebAgentSteps:CONFIG.maxWebAgentSteps,historyTokenBudget:CONFIG.historyTokenBudget,modelCapabilities:CONFIG.modelCapabilities,wantsFiles:false,wantsTime:false,memoryQuestion:()=>false,background:true};
         return agent.runToolAgent(userInput,[],ctx);
     }
     if (isConfirmedActionCommand(userInput)) return handleConfirmedAction(userInput,voiceMode,signal);
@@ -507,8 +507,8 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
     // 3. Shared tool-aware Agent for both Chat and Voice. Memory remains a dedicated service.
     const wantsFiles = requiresFileTools(userInput);
     const ctx = {
-        chat, chatStream, onChunk, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
-        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, maxAgentSteps:CONFIG.maxAgentSteps, historyTokenBudget: CONFIG.historyTokenBudget, modelCapabilities:CONFIG.modelCapabilities,
+        chat, chatStream, chatCompletionStream, onChunk, checkAbort: throwIfAborted, projectDir: CONFIG.projectDir,
+        signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, maxAgentSteps:CONFIG.maxAgentSteps,maxWebAgentSteps:CONFIG.maxWebAgentSteps, historyTokenBudget: CONFIG.historyTokenBudget, modelCapabilities:CONFIG.modelCapabilities,
         prepareAction: payload=>confirmedActions.prepare(payload),
         observeDesktop: process.platform==='win32'&&process.env.JARVIS_COMPUTER_AWARENESS==='1'
             ? (scope,options={})=>require('./plugins/computer_awareness').observe(scope,{...options,signal}) : undefined,
@@ -886,6 +886,7 @@ module.exports = {
     chat,
     runAgent,
     chatStream,
+    chatCompletionStream,
     compactVoiceAnswer,
     createThinkFilter,
     ModelOutputError,

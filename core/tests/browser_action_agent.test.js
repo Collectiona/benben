@@ -34,6 +34,44 @@ test('browser DOM action uses a disposable session and requires exact confirmati
   assert.equal(actions, 1);
 });
 
+test('large browser snapshots are proportionally compacted instead of rejected by the tool-result gate', async () => {
+  let calls = 0, snapshots = 0, fetches = 0, toolPayload = '';
+  const ctx = {
+    signal: undefined, checkAbort() {}, maxAgentSteps: 3,
+    webAccess: {
+      async snapshot(url) {
+        snapshots++;
+        return {url, title:'Long public documentation', text:'Relevant page text. '.repeat(1200), accessibility:'heading "API"\nlink "Reference"\n'.repeat(1200)};
+      },
+      async fetch(url) { fetches++; return {url,title:'Long public documentation',text:'When encoding is omitted, readFile returns a Buffer.'}; }
+    },
+    chat: async messages => {
+      calls++;
+      if (calls === 1) return {tool_calls:[call('browser_open',{url:'https://docs.example.test/api'},'large-open-1')]};
+      if (calls === 2) {
+        toolPayload=messages.find(message=>message.role==='tool'&&message.tool_call_id==='large-open-1')?.content||'';
+        const bounded=JSON.parse(toolPayload);
+        assert.equal(bounded.url,'https://docs.example.test/api');
+        assert.equal(bounded.title,'Long public documentation');
+        assert.match(bounded.text,/Relevant page text/);
+        assert.match(bounded.accessibility,/heading "API"/);
+        assert.match(bounded.text,/Browser content truncated/);
+        assert.match(bounded.accessibility,/Browser content truncated/);
+        return {tool_calls:[call('web_fetch',{url:'https://docs.example.test/api'},'verify-source-1')]};
+      }
+      return {content:'When encoding is omitted, readFile returns a Buffer. Source: https://docs.example.test/api'};
+    }
+  };
+
+  const answer=await runToolAgent('Using Browser Use, open https://docs.example.test/api and inspect the page.',[],ctx);
+  assert.equal(snapshots,1);
+  assert.equal(fetches,1);
+  assert.equal(calls,3);
+  assert.ok(toolPayload.length<=12000,`Bounded browser result exceeded gate: ${toolPayload.length}`);
+  assert.match(answer,/returns a Buffer/);
+  assert.match(answer,/https:\/\/docs\.example\.test\/api/);
+});
+
 test('an unavailable browser session is rejected before preview and the agent recovers with a fresh session',async()=>{
   const approval=createConfirmedAction({token:()=> 'fedcba9876543210'});
   let calls=0,opens=0,snapshots=0,actions=0;

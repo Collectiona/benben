@@ -8,7 +8,7 @@ const {createConversation}=require('../conversation');
 const {createConfig}=require('../../config/runtime');
 const {createMemoryService}=require('../memory_service');
 test('configuration preserves local defaults, accepts alternate model and bounds generic agent steps',()=>{
- const c=createConfig('root',{}); assert.equal(c.model,'qwen3-4b'); assert.equal(c.projectDir,'root');assert.equal(c.maxAgentSteps,3);
+ const c=createConfig('root',{}); assert.equal(c.model,'qwen3-4b'); assert.equal(c.projectDir,'root');assert.equal(c.maxAgentSteps,3);assert.equal(c.maxWebAgentSteps,8);
  assert.deepEqual(c.modelCapabilities,{protocol:'openai-chat-completions',toolCalling:true,streaming:true,vision:false,contextWindowTokens:8192});assert.equal(c.chatTemplateKwargs.enable_thinking,undefined);assert.equal(c.historyTokenBudget,1800);
  assert.equal(createConfig('root',{JARVIS_LLM_MODEL:'alternate'}).model,'alternate');
  const alternate=createConfig('root',{JARVIS_LLM_MODEL:'other-family',JARVIS_LLM_CHAT_TEMPLATE_KWARGS:'{"thinking_mode":"off"}',JARVIS_LLM_CONTEXT_TOKENS:'4096',JARVIS_LLM_MAX_TOKENS:'9000',JARVIS_LLM_TOOL_CALLING:'0',JARVIS_LLM_STREAMING:'0'});
@@ -18,6 +18,9 @@ test('configuration preserves local defaults, accepts alternate model and bounds
  assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'6'}).maxAgentSteps,6);
  assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'99'}).maxAgentSteps,8);
  assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'invalid'}).maxAgentSteps,3);
+ assert.equal(createConfig('root',{JARVIS_AGENT_MAX_STEPS:'6'}).maxWebAgentSteps,8);
+ assert.equal(createConfig('root',{JARVIS_WEB_AGENT_MAX_STEPS:'2'}).maxWebAgentSteps,2);
+ assert.equal(createConfig('root',{JARVIS_WEB_AGENT_MAX_STEPS:'99'}).maxWebAgentSteps,8);
  assert.equal(c.autoExtract,true);assert.equal(createConfig('root',{JARVIS_AUTO_EXTRACT:'0'}).autoExtract,false);
 });
 test('conversation persists bounded turns and supports clear',()=>{

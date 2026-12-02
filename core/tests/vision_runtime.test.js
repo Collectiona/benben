@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test');
+const {test,mock}=require('node:test');
 const assert=require('node:assert/strict');
 const {createConfig}=require('../../config/runtime');
 const {createVisionRuntime}=require('../vision_runtime');
@@ -71,4 +71,18 @@ test('vision runtime chooses native reasoning-off protocol only when live capabi
  const chunks=[];const result=await runtime.analyze({buffer:media,mimeType:'image/png',question:'Describe.',onChunk:text=>chunks.push(text)});
  assert.equal(result.text,'A blue circle.');assert.deepEqual(chunks,['A blue circle.']);
  assert.equal(nativeRequest.url,'http://127.0.0.1:1234/api/v1/chat');assert.equal(nativeRequest.body.reasoning,'off');
+});
+
+test('vision runtime records privacy-safe diagnostics when native model has no visible answer',async t=>{
+ const originalFetch=globalThis.fetch,oldDebug=process.env.JARVIS_DEBUG,logs=[];
+ process.env.JARVIS_DEBUG='1';
+ const log=mock.method(console,'log',(...args)=>logs.push(args));
+ globalThis.fetch=async()=>new Response(`data: ${JSON.stringify({type:'chat.end',result:{finish_reason:'length',output:[{type:'reasoning',content:'private reasoning'}],stats:{reasoning_output_tokens:7}}})}\n\n`,{status:200});
+ t.after(()=>{globalThis.fetch=originalFetch;log.mock.restore();if(oldDebug===undefined)delete process.env.JARVIS_DEBUG;else process.env.JARVIS_DEBUG=oldDebug;});
+ const api=async url=>new URL(url).pathname==='/api/v1/models'?response({models:[{key:'vision-test',type:'llm',capabilities:{vision:true,reasoning:{allowed_options:['on','off']}},loaded_instances:[{id:'owner-instance'}]}]}):response({},404);
+ const runtime=createVisionRuntime({config:{...base,chatUrl:'http://127.0.0.1:1234/v1/chat/completions'},schedule:(fn,options)=>fn({signal:options.signal}),fetchImpl:api});
+ await assert.rejects(runtime.analyze({buffer:media,mimeType:'image/png',question:'Describe this synthetic image.'}),{code:'EMPTY_MODEL_OUTPUT'});
+ const row=logs.find(args=>args[0]==='[VISION MODEL DIAGNOSTIC]');
+ assert.ok(row,JSON.stringify(logs));const diagnostic=JSON.parse(row[1]);assert.equal(diagnostic.protocol,'lmstudio-native-v1');assert.equal(diagnostic.finishReason,'length');assert.equal(diagnostic.contentChars,0);assert.equal(diagnostic.reasoningChars,'private reasoning'.length);
+ assert.equal(JSON.stringify(diagnostic).includes('private reasoning'),false);assert.equal(JSON.stringify(diagnostic).includes('Describe this synthetic image.'),false);
 });

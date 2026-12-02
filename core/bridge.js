@@ -42,6 +42,7 @@ class Bridge extends EventEmitter {
 
   start() {
     if (this.child) return;
+    this.lastError = "";
     const cp = spawn(process.execPath, [this.script], {
       cwd: this.cwd,
       env: { ...process.env, JARVIS_PROTOCOL: "1", JARVIS_STREAM_VOICE: "1" },
@@ -50,17 +51,22 @@ class Bridge extends EventEmitter {
     });
     this.child = cp;
     cp.stdout.on("data", (chunk) => this.read(this.decoder.write(chunk)));
-    cp.stderr.on("data", (chunk) => {
-      this.lastError = (this.lastError + " " + chunk.toString("utf8")).slice(-1500);
-      if (/\[COMPUTER ERROR\]/.test(chunk.toString("utf8"))) console.error(chunk.toString("utf8").trim());
-    });
+    cp.stderr.on("data", (chunk) => this.captureStderr(chunk));
     cp.on("error", (e) => this.died(e));
     cp.on("exit", (code) => this.died(new Error(`JARVIS core đã dừng (mã ${code}). ${this.lastError}`.trim())));
+  }
+
+  captureStderr(chunk) {
+    const text=chunk.toString("utf8");
+    // MCP stdio servers commonly write informational startup diagnostics to
+    // stderr. Process errors are handled by the child error/exit events.
+    if (/\[COMPUTER ERROR\]/.test(text)) console.error(text.trim());
   }
 
   died(err) {
     this.child = null;
     this.ready = false;
+    this.lastError = err instanceof Error ? err.message : String(err || "JARVIS core stopped.");
     const all = [...this.jobs.values()];
     this.jobs.clear();
     this.queue = [];
@@ -97,7 +103,7 @@ class Bridge extends EventEmitter {
     }
     const m = /^@@JARVIS_(CHUNK|REPLY|DONE|NOTICE|EVIDENCE)@@ ?(.*)$/.exec(line);
     if (!m) {
-      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK|MEDIA TIMING|AGENT CONTINUE|ACTION CONFIRM)\]/.test(line)) {
+      if (/^\[(?:COMPUTER EXECUTE|COMPUTER INTENT|WINDOW FOCUS|TOOL AGENT|TOOL SELECT|TOOL EXECUTE|TOOL RESULT|WORKFLOW READ|TASK STEP|MCP POOL|OBSERVATION|OBSERVATION ERROR|OBSERVATION INTENT|STYLE CHECK|MEDIA TIMING|VISION MODEL DIAGNOSTIC|AGENT CONTINUE|ACTION CONFIRM|WEB VERIFY|WEB CITATION CHECK)\]/.test(line)) {
         console.log(line);
       }
       return;

@@ -70,6 +70,11 @@ function createModelScheduler(adapter){
                 }else if(task.method==='chatStream'){
                     const [messages,options={}]=task.args;
                     operation=adapter.chatStream(messages,{...options,signal});
+                }else if(task.method==='chatCompletionStream'){
+                    const [messages,options={}]=task.args;
+                    operation=typeof adapter.chatCompletionStream==='function'
+                        ? adapter.chatCompletionStream(messages,{...options,signal})
+                        : adapter.chat(messages,{...options,signal}).then(message=>{if(message.content)options.onChunk?.(message.content);return message;});
                 }else if(task.method==='task'){
                     const [callback]=task.args;
                     operation=callback({signal});
@@ -99,6 +104,7 @@ function createModelScheduler(adapter){
     return {
         chat:(messages,options={})=>run('chat',[messages,options],options.signal),
         chatStream:(messages,options={})=>run('chatStream',[messages,options],options.signal),
+        chatCompletionStream:(messages,options={})=>run('chatCompletionStream',[messages,options],options.signal),
         embedTexts:(texts,prefix,options={})=>run('embedTexts',[texts,prefix,options],options.signal),
         schedule:(callback,{signal,priority='normal'}={})=>{
             if(typeof callback!=='function'||!Object.hasOwn(PRIORITY,priority))throw Error('Invalid scheduled model task');
