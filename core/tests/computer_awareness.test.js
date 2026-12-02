@@ -39,6 +39,19 @@ test('targeted UI Automation observation accepts only a bounded server window ha
  await assert.rejects(observer.observe('controls',{platform:'win32',windowHandle:'A12;Write-Output bad',run}),/Invalid UI Automation window target/);
  await assert.rejects(observer.observe('foreground',{platform:'win32',windowHandle:'A12',run}),/Invalid UI Automation window target/);
 });
+test('optional PID allowlist rejects malformed input and filters before reading window titles',async()=>{
+ assert.equal(observer.parseAllowedPids(undefined),null);
+ assert.deepEqual(observer.parseAllowedPids('123, 456'),[123,456]);
+ for(const value of ['0','123,123','1;Write-Output bad',Array(33).fill('1').join(','),'2147483648'])assert.throws(()=>observer.parseAllowedPids(value));
+ const previous=process.env.JARVIS_COMPUTER_ALLOWED_PIDS;process.env.JARVIS_COMPUTER_ALLOWED_PIDS='123,456';
+ try{
+  let decoded='';
+  const run=(_,args,__,cb)=>{decoded=Buffer.from(args.at(-1),'base64').toString('utf16le');cb(null,JSON.stringify({scope:'windows',windows:[],truncated:false}));};
+  await observer.observe('windows',{platform:'win32',run});
+  assert.match(decoded,/\$allowedPids=@\(123,456\)/);
+  assert.ok(decoded.indexOf('Array.IndexOf(allowedPids,(int)pid)')<decoded.indexOf('GetWindowText(h,title,title.Capacity)'), 'PID filtering must happen before retrieving any window title.');
+ }finally{if(previous===undefined)delete process.env.JARVIS_COMPUTER_ALLOWED_PIDS;else process.env.JARVIS_COMPUTER_ALLOWED_PIDS=previous;}
+});
 test('Windows observer uses fixed command, bounded subprocess and fails closed',async()=>{
  let invoked=0;
  const run=(exe,args,opts,cb)=>{

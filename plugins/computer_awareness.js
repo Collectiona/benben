@@ -26,21 +26,22 @@ public static class BenWindowObserver {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int max);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
-  static WindowRow Read(IntPtr h) {
+  static WindowRow Read(IntPtr h, int[] allowedPids) {
     if(h==IntPtr.Zero) return null;
     uint pid; GetWindowThreadProcessId(h,out pid);
     if(pid==0) return null;
+    if(allowedPids!=null && Array.IndexOf(allowedPids,(int)pid)<0) return null;
     var title=new StringBuilder(301); GetWindowText(h,title,title.Capacity);
     string name="";
     try { using(var p=Process.GetProcessById((int)pid)) name=p.ProcessName; } catch {}
     return new WindowRow{handle=h.ToInt64().ToString("X"),pid=(int)pid,process=name,title=title.ToString()};
   }
-  public static WindowRow Foreground() { return Read(GetForegroundWindow()); }
-  public static WindowRow[] Windows() {
+  public static WindowRow Foreground(int[] allowedPids) { return Read(GetForegroundWindow(),allowedPids); }
+  public static WindowRow[] Windows(int[] allowedPids) {
     var rows=new List<WindowRow>();
     EnumWindows(delegate(IntPtr h,IntPtr l) {
       if(IsWindowVisible(h)) {
-        var row=Read(h);
+        var row=Read(h,allowedPids);
         if(row!=null && row.title.Length>0) rows.Add(row);
       }
       return rows.Count<31;
@@ -85,16 +86,28 @@ function parseSnapshot(raw,scope) {
  if(scope==='controls'&&windows.length>1)throw Error('Invalid UI Automation foreground snapshot');
  return {scope,windows:windows.slice(0,30),truncated:windows.length>30};
 }
+function parseAllowedPids(value) {
+ if(value===undefined||value===null||String(value).trim()==='')return null;
+ const parts=String(value).split(',').map(part=>part.trim());
+ if(parts.length>32||parts.some(part=>!/^[1-9]\d{0,9}$/.test(part)||Number(part)>2147483647))throw Error('JARVIS_COMPUTER_ALLOWED_PIDS must be a comma-separated list of at most 32 positive process IDs.');
+ const pids=[...new Set(parts.map(Number))];
+ if(pids.length!==parts.length)throw Error('JARVIS_COMPUTER_ALLOWED_PIDS must not contain duplicate process IDs.');
+ return pids;
+}
 function observe(scope,{signal,run=execFile,platform=process.platform,windowHandle}={}) {
  if(platform!=='win32')return Promise.reject(Error('Windows only'));
  if(!['foreground','windows','controls'].includes(scope))return Promise.reject(Error('Invalid scope'));
  if(windowHandle!==undefined&&(scope!=='controls'||typeof windowHandle!=='string'||!/^[0-9A-F]{1,16}$/i.test(windowHandle)))return Promise.reject(Error('Invalid UI Automation window target'));
+ let allowedPids;
+ try{allowedPids=parseAllowedPids(process.env.JARVIS_COMPUTER_ALLOWED_PIDS);}catch(error){return Promise.reject(error);}
  if(signal?.aborted)return Promise.reject(signal.reason||Error('Cancelled'));
+ const pidArray=allowedPids?`@(${allowedPids.join(',')})`:'$null';
  const suffix=scope==='foreground'
-  ? "\n$r=@([BenWindowObserver]::Foreground() | Where-Object { $_ -ne $null });"
-  : scope==='windows' ? "\n$r=@([BenWindowObserver]::Windows());" : String.raw`
+  ? `\n$allowedPids=${pidArray};$r=@([BenWindowObserver]::Foreground($allowedPids) | Where-Object { $_ -ne $null });`
+  : scope==='windows' ? `\n$allowedPids=${pidArray};$r=@([BenWindowObserver]::Windows($allowedPids));` : String.raw`
+$allowedPids=${pidArray}
 $targetHandle='${windowHandle||''}'
-$foreground=if($targetHandle){@([BenWindowObserver]::Windows()|Where-Object {$_.handle -ceq $targetHandle}|Select-Object -First 1)}else{@([BenWindowObserver]::Foreground())}
+$foreground=if($targetHandle){@([BenWindowObserver]::Windows($allowedPids)|Where-Object {$_.handle -ceq $targetHandle}|Select-Object -First 1)}else{@([BenWindowObserver]::Foreground($allowedPids))}
 $foreground=@($foreground|Where-Object {$_ -ne $null})|Select-Object -First 1
 $r=@()
 if($null -ne $foreground){
@@ -194,4 +207,4 @@ function register({ctx,addObservation}) {
  {args:{scope:'controls'},description:'Đọc tên và loại điều khiển ngữ nghĩa đang hiển thị trong cửa sổ hiện tại; bỏ qua nội dung trường nhập và tài liệu',examples:['Cho tôi biết những nút và điều khiển nào đang hiển thị trong cửa sổ hiện tại','Những thành phần giao diện nào có thể tương tác','What controls are available in the active window']}
  ],execute:async ({scope})=>reader?format(await reader(scope),{voice:ctx.voice===true}):'Computer Awareness chưa được bật trong Core đang chạy. Hãy khởi động lại Core với JARVIS_COMPUTER_AWARENESS=1.'});
 }
-module.exports=Object.assign(register,{match,observe,parseSnapshot,format,displayApps,SCHEMA});
+module.exports=Object.assign(register,{match,observe,parseSnapshot,parseAllowedPids,format,displayApps,SCHEMA});

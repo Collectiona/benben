@@ -244,6 +244,16 @@ test('style diagnostics flag drift but preserve quoted pronouns and bilingual re
   assert.deepEqual(styleWarnings('What is cache?','It stores frequently accessed data.',true),[]);
 });
 
+test('computer routing distinguishes a read of open windows from a request to open or click',()=>{
+  const {requestedComputer,makePrompt}=require('../tool_agent');
+  assert.equal(requestedComputer('Liệt kê các cửa sổ ứng dụng đang mở.'),false);
+  assert.equal(requestedComputer('Which applications are open?'),false);
+  assert.equal(requestedComputer('Hãy mở Calculator.'),true);
+  assert.equal(requestedComputer('Please click the Save Draft button.'),true);
+  assert.match(makePrompt({wantsComputer:true}),/inspect open windows.*inspect semantic controls.*windowRef.*structured tools/s);
+  assert.doesNotMatch(makePrompt({wantsComputer:false}),/Computer UI:/);
+});
+
 test('memory gate abstains without generation when a private question lacks admitted facts',async()=>{
  for(let i=0;i<3;i++){
   let model=0,recall=0;
