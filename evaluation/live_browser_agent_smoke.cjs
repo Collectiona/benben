@@ -2,6 +2,9 @@
 
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const os=require('node:os');
+const {execFileSync}=require('node:child_process');
+const {performance}=require('node:perf_hooks');
 const {createConfig}=require('../config/runtime');
 const {createLocalModelAdapter}=require('../adapters/local_model');
 const {runToolAgent}=require('../core/tool_agent');
@@ -16,7 +19,17 @@ const page='<!doctype html><html lang="en"><head><title>Action fixture</title></
   assert.equal(config.model,'qwen3-4b','Live browser smoke must keep Qwen3-4B baseline.');
   const web=createWebAccess({chromium,lookup:async()=>[{address:'93.184.216.34',family:4}],idleMs:1,request:async url=>({status:200,headers:{'content-type':'text/html; charset=utf-8'},body:Buffer.from(page),url})});
   const adapter=createLocalModelAdapter(config);
-  const makeContext=approval=>({voice:false,signal:undefined,maxTokens:512,maxAgentSteps:4,checkAbort(s){if(s?.aborted)throw s.reason||new Error('Aborted');},chat:(messages,options)=>adapter.chat(messages,{...options,temperature:0.1,signal:options.signal}),webAccess:web,prepareAction:payload=>approval.prepare(payload)});
+  let modelCalls=0;
+  const modelLatencyMs=[];
+  const gpuSamples=[];
+  const sampleGpu=()=>{try{const row=execFileSync('nvidia-smi',['--query-gpu=memory.used,utilization.gpu','--format=csv,noheader,nounits'],{encoding:'utf8',timeout:1500}).trim().split(',');gpuSamples.push({vramMiB:Number(row[0]),gpuPercent:Number(row[1])});}catch{}};
+  sampleGpu();
+  const sampleTimer=setInterval(sampleGpu,1000);
+  sampleTimer.unref();
+  const started=performance.now();
+  const freeRamBefore=os.freemem();
+  const processRssBefore=process.memoryUsage().rss;
+  const makeContext=approval=>({voice:false,signal:undefined,maxTokens:512,maxAgentSteps:4,checkAbort(s){if(s?.aborted)throw s.reason||new Error('Aborted');},chat:async(messages,options)=>{modelCalls++;const tick=performance.now();try{return await adapter.chat(messages,{...options,temperature:0.1,signal:options.signal});}finally{modelLatencyMs.push(Math.round(performance.now()-tick));}},webAccess:web,prepareAction:payload=>approval.prepare(payload)});
   const firstGate=createConfirmedAction(),secondGate=createConfirmedAction();
   let sessionId;
   try{
@@ -43,6 +56,7 @@ const page='<!doctype html><html lang="en"><head><title>Action fixture</title></
     const observed=await web.sessionSnapshot(sessionId);
     assert.match(observed.text,/Applied: unseen teal marker/);
     await assert.rejects(web.sessionInteract(sessionId,{operation:'click',target:'Send form'}),/submission/);
-    console.log(JSON.stringify({pass:true,model:config.model,browser:'Edge via Playwright Core',steps:['open','semantic fill','confirmed click','fresh snapshot verification'],unseenValue:'unseen teal marker',formSubmissionBlocked:true}));
-  }finally{if(sessionId)await web.closeSession(sessionId);await web.close();}
+    sampleGpu();
+    console.log(JSON.stringify({pass:true,model:config.model,browser:'Edge via Playwright Core',steps:['open','semantic fill','confirmed click','fresh snapshot verification'],unseenValue:'unseen teal marker',formSubmissionBlocked:true,metrics:{elapsedMs:Math.round(performance.now()-started),modelCalls,modelLatencyMs,ramTotalMiB:Math.round(os.totalmem()/1048576),ramFreeBeforeMiB:Math.round(freeRamBefore/1048576),ramFreeAfterMiB:Math.round(os.freemem()/1048576),processRssBeforeMiB:Math.round(processRssBefore/1048576),processRssAfterMiB:Math.round(process.memoryUsage().rss/1048576),sampledMaxVramMiB:gpuSamples.length?Math.max(...gpuSamples.map(x=>x.vramMiB)):null,sampledMaxGpuPercent:gpuSamples.length?Math.max(...gpuSamples.map(x=>x.gpuPercent)):null,gpuSampleCount:gpuSamples.length}}));
+  }finally{clearInterval(sampleTimer);if(sessionId)await web.closeSession(sessionId);await web.close();}
 })().catch(error=>{console.error('LIVE_BROWSER_AGENT_FAIL',error.stack||error);process.exitCode=1;});

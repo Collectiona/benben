@@ -2,6 +2,9 @@
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
 const { createConfig } = require('../config/runtime');
 const { createLocalModelAdapter } = require('../adapters/local_model');
 const observer = require('../plugins/computer_awareness');
@@ -21,8 +24,18 @@ const { runToolAgent } = require('../core/tool_agent');
 
   const adapter = createLocalModelAdapter(config);
   const approvals = createConfirmedAction();
+  let modelCalls = 0;
+  const modelLatencyMs = [];
+  const gpuSamples = [];
+  const sampleGpu = () => { try { const row = execFileSync('nvidia-smi', ['--query-gpu=memory.used,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(','); gpuSamples.push({ vramMiB: Number(row[0]), gpuPercent: Number(row[1]) }); } catch {} };
+  sampleGpu();
+  const sampleTimer = setInterval(sampleGpu, 1000);
+  sampleTimer.unref();
+  const started = performance.now();
+  const freeRamBefore = os.freemem();
+  const processRssBefore = process.memoryUsage().rss;
   const answer = await runToolAgent(
-    'Open a new blank tab in the current Notepad window. Prepare one action and wait for my confirmation.',
+    'Open a new blank tab in the current Notepad window. Prepare one action and wait for my confirmation. After it is created, verify how many tabs are visible.',
     [],
     {
       signal: undefined,
@@ -31,7 +44,7 @@ const { runToolAgent } = require('../core/tool_agent');
       maxAgentSteps: 4,
       modelCapabilities: config.modelCapabilities,
       checkAbort(signal) { if (signal?.aborted) throw signal.reason || new Error('Aborted'); },
-      chat: (messages, options) => adapter.chat(messages, { ...options, temperature: 0.1, signal: options.signal }),
+      chat: async (messages, options) => { modelCalls++; const tick = performance.now(); try { return await adapter.chat(messages, { ...options, temperature: 0.1, signal: options.signal }); } finally { modelLatencyMs.push(Math.round(performance.now() - tick)); } },
       observeDesktop: scope => observer.observe(scope),
       prepareAction: payload => approvals.prepare(payload)
     }
@@ -52,5 +65,7 @@ const { runToolAgent } = require('../core/tool_agent');
   const after = await observer.observe('controls');
   const tabItems = after.windows[0].controls.filter(c => c.type === 'TabItem');
   assert.ok(tabItems.length >= 2, 'Expected the new blank tab to be visible in the fresh UIA snapshot.');
-  console.log(JSON.stringify({ pass: true, model: config.model, action: 'UIA InvokePattern', target: preview.control.name, confirmed: true, observedTabItemsBefore: before.windows[0].controls.filter(c => c.type === 'TabItem').length, observedTabItemsAfter: tabItems.length }));
+  sampleGpu();
+  console.log(JSON.stringify({ pass: true, model: config.model, action: 'UIA InvokePattern', target: preview.control.name, confirmed: true, observedTabItemsBefore: before.windows[0].controls.filter(c => c.type === 'TabItem').length, observedTabItemsAfter: tabItems.length, metrics: { elapsedMs: Math.round(performance.now() - started), modelCalls, modelLatencyMs, ramTotalMiB: Math.round(os.totalmem() / 1048576), ramFreeBeforeMiB: Math.round(freeRamBefore / 1048576), ramFreeAfterMiB: Math.round(os.freemem() / 1048576), processRssBeforeMiB: Math.round(processRssBefore / 1048576), processRssAfterMiB: Math.round(process.memoryUsage().rss / 1048576), sampledMaxVramMiB: gpuSamples.length ? Math.max(...gpuSamples.map(x => x.vramMiB)) : null, sampledMaxGpuPercent: gpuSamples.length ? Math.max(...gpuSamples.map(x => x.gpuPercent)) : null, gpuSampleCount: gpuSamples.length } }));
+  clearInterval(sampleTimer);
 })().catch(error => { console.error('LIVE_COMPUTER_ACTION_FAIL', error.stack || error); process.exitCode = 1; });
