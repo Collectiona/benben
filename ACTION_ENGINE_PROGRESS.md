@@ -268,3 +268,10 @@ Kiểm tra `git status` trước khi làm việc. Giữ nguyên `data/`; không 
 - Regression cuối: `node --test core/tests/*.test.js` — 174 tests, 173 pass, 0 fail, 1 skip (symlink permission unavailable on Windows); `git diff --check` pass.
 - Giới hạn: bộ lọc hiện dựa trên lexical overlap và cụm tham chiếu, không semantic similarity; có nguy cơ bỏ ngữ cảnh khi diễn đạt lại hoàn toàn bằng từ khác hoặc giữ dư khi trùng từ phổ biến. Chất lượng hội thoại sau thay đổi chưa được chứng minh bằng live Qwen vì endpoint LM Studio hiện offline. Cần một live retest trên tác vụ hội thoại holdout trước khi coi vấn đề phong cách/ngữ cảnh đã nghiệm thu.
 - `data/` vẫn untracked và không được đọc, sửa hay stage. Các hạng mục còn chưa đạt/đang tạm hoãn giữ nguyên trạng thái trong các checkpoint trước: Computer Use đa ứng dụng cần confirmation thật của Owner; chất lượng video tự nhiên/dài và Voice qua mic/loa chưa nghiệm thu; Sandbox, Code Execution và Tool Creation đang tạm hoãn.
+
+### Bổ sung kiểm định bộ lọc lịch sử
+
+- Holdout chẩn đoán cục bộ gồm 8 cặp hội thoại do người phát triển soạn, bao gồm đổi chủ đề, nối tiếp trực tiếp, paraphrase, đại từ, tóm tắt và trùng từ khác nghĩa. Phiên bản trước phân loại đúng 6/8; false positive do từ cảm xúc chung `good` và một paraphrase không có tín hiệu từ vựng chung.
+- Thêm `good`, `better`, `best`, `nice`, `great`, `fine`, `well`, `bad`, `day` vào stopword để tránh giữ lịch sử chỉ vì từ đánh giá/thời gian phổ biến. Holdout chẩn đoán đạt 7/8; paraphrase `prevent overwatering` sau trao đổi về irrigation vẫn bị bỏ. Đây là tập nhỏ tự soạn, không đại diện chất lượng tổng quát.
+- Regression: 174 tests, 173 pass, 0 fail, 1 skip; diff check pass. Không có thay đổi production khác, không bổ sung inference.
+- Quyết định còn mở: cần live Qwen holdout để cân bằng false positive/negative; không mở rộng stopword/heuristic theo các ví dụ đơn lẻ nữa nếu chưa có bằng chứng rộng hơn. Nếu có thể tái dùng embedding cục bộ mà không gây inference/latency không chấp nhận được, cần PoC riêng trước khi thay thuật toán lexical.

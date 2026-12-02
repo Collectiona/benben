@@ -17,6 +17,7 @@ test('history context keeps related follow-ups but omits an unrelated new topic'
  assert.deepEqual(relevantHistory(h,'Còn giày thì sao?'),h);
  assert.deepEqual(relevantHistory(h,'Thế còn cái kia?'),h);
  assert.deepEqual(relevantHistory([{role:'user',content:'What should I bring in heavy rain?'},{role:'assistant',content:'Bring a raincoat.'}],'I feel tired today.'),[]);
+ assert.deepEqual(relevantHistory([{role:'user',content:'The documentation is clear and useful.'},{role:'assistant',content:'The guide is good.'}],'I had a good day.'),[]);
 });
 test('evidence budget preserves complete records and source correspondence',()=>{
  const hits=[{file:'a',text:'x'.repeat(500)},{file:'b',text:'fact'}];assert.deepEqual(boundedEvidence(hits,100),hits.slice(1));

@@ -23,7 +23,7 @@ function recentHistory(history, {maxChars,maxTokens=1800,maxTurns=6}={}) {
     }
     return selected;
 }
-const HISTORY_STOPWORDS=new Set('a an the and or but if to of in on at for from with about as is are was were be do did have has it its i me my we us our you your he she they them this that these those what which when where why how can could would should will please okay ok toi minh cau chu ban anh chi em la gi sao khong co nen khi thi tren duoi vao ra mot cac nhung da dang hoi hom nay roi ve o hay voi va duoc'.split(' '));
+const HISTORY_STOPWORDS=new Set('a an the and or but if to of in on at for from with about as is are was were be do did have has it its i me my we us our you your he she they them this that these those what which when where why how can could would should will please okay ok good better best nice great fine well bad day toi minh cau chu ban anh chi em la gi sao khong co nen khi thi tren duoi vao ra mot cac nhung da dang hoi hom nay roi ve o hay voi va duoc'.split(' '));
 function historyTerms(value){
     return new Set(String(value||'').normalize('NFD').replace(/\p{M}/gu,'').replace(/đ/gi,'d').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)?.filter(term=>!HISTORY_STOPWORDS.has(term))||[]);
 }
