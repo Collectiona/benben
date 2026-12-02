@@ -195,6 +195,8 @@ test('conversation prompts share compact persona; voice uses spoken phrasing wit
   for (const voice of [false,true]) {
     const prompt=makePrompt({voice},[{text:'A stored fact'}]);
     assert.match(prompt,/A stored fact/);
+    assert.match(prompt,/Dùng lịch sử khi người dùng tham chiếu rõ/);
+    assert.match(prompt,/không suy ra quan hệ nhân quả từ chủ đề trước/);
     assert.match(prompt,/câu đơn giản thì đáp đơn giản/i);
     assert.doesNotMatch(prompt,/Ví dụ về cách diễn đạt|1–3 câu|ngắn gọn/);
     assert.doesNotMatch(makePrompt({voice},[],'select'),/Ben là trợ lý riêng|Ví dụ về cách diễn đạt/);
@@ -204,7 +206,8 @@ test('conversation prompts share compact persona; voice uses spoken phrasing wit
   assert.equal(await runToolAgent('Chào ông',history,ctx),'Tôi đây, cậu chủ.');
   assert.deepEqual(calls[0].messages.slice(1,-1),history);
   assert.match(calls[0].messages[0].content,/Khi trả lời bằng giọng nói/);
-  assert.match(calls[0].messages[0].content,/không dùng Markdown/);
+  assert.match(calls[0].messages[0].content,/xưng tôi, gọi cậu chủ tự nhiên; tránh xưng tớ hoặc mình/);
+  assert.match(calls[0].messages[0].content,/không dùng Markdown/i);
   assert.match(calls[0].messages[0].content,/Xưng tôi/);
   assert.deepEqual(calls[0].opts.tools,[]);
   assert.equal(calls.length,1);
@@ -225,6 +228,7 @@ test('relevant memory evidence reaches initial model request without tool call o
 test('style diagnostics flag drift but preserve quoted pronouns and bilingual replies',()=>{
   const {styleWarnings}=require('../tool_agent');
   assert.ok(styleWarnings('Chào ông','Mình đây.',true).includes('possible_pronoun_drift'));
+  assert.ok(styleWarnings('Chào cậu chủ','Tớ nghe đây.',true).includes('possible_pronoun_drift'));
   assert.ok(styleWarnings('Nói chuyện khác đi','What would you like to discuss?',true).includes('possible_language_drift'));
   assert.ok(styleWarnings('Giải thích','**Cache**',true).includes('spoken_markdown'));
   assert.deepEqual(styleWarnings('Trích lời','Cô ấy nói “Mình ổn.”',true),[]);
