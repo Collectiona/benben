@@ -13,17 +13,22 @@ Add-Type -TypeDefinition @'
 using System;using System.Text;using System.Runtime.InteropServices;using System.Diagnostics;
 public static class BenActionWindow{
  [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")]static extern bool IsWindow(IntPtr h);
+ [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
- public static string Handle(){return GetForegroundWindow().ToInt64().ToString("X");}
- public static int Pid(){uint p;GetWindowThreadProcessId(GetForegroundWindow(),out p);return (int)p;}
- public static string Title(){var s=new StringBuilder(301);GetWindowText(GetForegroundWindow(),s,s.Capacity);return s.ToString();}
- public static string Process(){try{return System.Diagnostics.Process.GetProcessById(Pid()).ProcessName;}catch{return "";}}
+ public static bool Matches(string handle,int pid,string title,string process,bool allowBackground){
+  IntPtr h;try{h=new IntPtr(Convert.ToInt64(handle,16));}catch{return false;}
+  if(h==IntPtr.Zero||!IsWindow(h)||!IsWindowVisible(h)||(!allowBackground&&h!=GetForegroundWindow()))return false;
+  uint actualPid;GetWindowThreadProcessId(h,out actualPid);if((int)actualPid!=pid)return false;
+  var text=new StringBuilder(301);GetWindowText(h,text,text.Capacity);if(!String.Equals(text.ToString(),title,StringComparison.Ordinal))return false;
+  try{using(var p=System.Diagnostics.Process.GetProcessById((int)actualPid)){return String.Equals(p.ProcessName,process,StringComparison.OrdinalIgnoreCase);}}catch{return false;}
+ }
 }
 '@
 Add-Type -AssemblyName UIAutomationClient
 $w=$r.window
-if([BenActionWindow]::Handle() -cne $w.handle -or [BenActionWindow]::Pid() -ne $w.pid -or [BenActionWindow]::Title() -cne $w.title -or [BenActionWindow]::Process() -ine $w.process){throw 'Foreground target changed; inspect again.'}
+if(-not [BenActionWindow]::Matches($w.handle,$w.pid,$w.title,$w.process,[bool]$r.allowBackground)){throw 'UI Automation target changed; inspect again.'}
 $root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([Convert]::ToInt64($w.handle,16)))
 $items=[System.Collections.Generic.Queue[object]]::new();$items.Enqueue(@($root,0));$matches=[System.Collections.Generic.List[object]]::new();$seen=0
 while($items.Count -gt 0 -and $seen -lt 500){
@@ -51,7 +56,8 @@ $out|ConvertTo-Json -Compress
 function validateArgs(args) {
   const { window, control, operation } = args || {};
   const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===keys.slice().sort().join(',');
-  if (!exact(args,['window','control','operation']) || !exact(window,['handle','pid','process','title']) || !exact(control,['type','name','automationId']) ||
+  if (!exact(args,Object.prototype.hasOwnProperty.call(args||{},'allowBackground')?['window','control','operation','allowBackground']:['window','control','operation']) ||
+      (args.allowBackground!==undefined&&typeof args.allowBackground!=='boolean') || !exact(window,['handle','pid','process','title']) || !exact(control,['type','name','automationId']) ||
       !/^[0-9a-f]{1,16}$/i.test(window.handle || '') || !Number.isSafeInteger(window.pid) || window.pid < 1 ||
       typeof window.process !== 'string' || !window.process.trim() || window.process.length > 100 ||
       typeof window.title !== 'string' || window.title.length > 300 ||
@@ -60,7 +66,7 @@ function validateArgs(args) {
       typeof control.automationId !== 'string' || control.automationId.length > 100 || !OPERATIONS.includes(operation)) {
     throw new Error('Desktop action arguments are invalid.');
   }
-  return { window, control, operation };
+  return { window, control, operation, ...(args.allowBackground===true?{allowBackground:true}:{}) };
 }
 
 function perform(args, { run = execFile, platform = process.platform, signal } = {}) {

@@ -85,14 +85,17 @@ function parseSnapshot(raw,scope) {
  if(scope==='controls'&&windows.length>1)throw Error('Invalid UI Automation foreground snapshot');
  return {scope,windows:windows.slice(0,30),truncated:windows.length>30};
 }
-function observe(scope,{signal,run=execFile,platform=process.platform}={}) {
+function observe(scope,{signal,run=execFile,platform=process.platform,windowHandle}={}) {
  if(platform!=='win32')return Promise.reject(Error('Windows only'));
  if(!['foreground','windows','controls'].includes(scope))return Promise.reject(Error('Invalid scope'));
+ if(windowHandle!==undefined&&(scope!=='controls'||typeof windowHandle!=='string'||!/^[0-9A-F]{1,16}$/i.test(windowHandle)))return Promise.reject(Error('Invalid UI Automation window target'));
  if(signal?.aborted)return Promise.reject(signal.reason||Error('Cancelled'));
  const suffix=scope==='foreground'
   ? "\n$r=@([BenWindowObserver]::Foreground() | Where-Object { $_ -ne $null });"
   : scope==='windows' ? "\n$r=@([BenWindowObserver]::Windows());" : String.raw`
-$foreground=[BenWindowObserver]::Foreground()
+$targetHandle='${windowHandle||''}'
+$foreground=if($targetHandle){@([BenWindowObserver]::Windows()|Where-Object {$_.handle -ceq $targetHandle}|Select-Object -First 1)}else{@([BenWindowObserver]::Foreground())}
+$foreground=@($foreground|Where-Object {$_ -ne $null})|Select-Object -First 1
 $r=@()
 if($null -ne $foreground){
   Add-Type -AssemblyName UIAutomationClient

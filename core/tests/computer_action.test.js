@@ -46,6 +46,23 @@ test('UIA executor uses fixed PowerShell, bounded runtime, no shell and validate
   assert.equal(observed.options.maxBuffer, 32768);
 });
 
+test('background UIA action is explicit and still revalidates the exact native window',async()=>{
+  let payload;
+  const background={...args,allowBackground:true};
+  await perform(background,{run:(_,argv,__,callback)=>{
+    const script=Buffer.from(argv.at(-1),'base64').toString('utf16le');
+    payload=JSON.parse(Buffer.from(script.match(/FromBase64String\('([^']+)'\)/)[1],'base64').toString('utf8'));
+    callback(null,JSON.stringify({performed:true,operation:'invoke',control:'Continue',verified:false}));
+  },platform:'win32'});
+  assert.equal(payload.allowBackground,true);
+  assert.match(SCRIPT,/IsWindow\(h\)/);
+  assert.match(SCRIPT,/IsWindowVisible\(h\)/);
+  assert.match(SCRIPT,/GetWindowThreadProcessId\(h,out actualPid\)/);
+  assert.match(SCRIPT,/GetWindowText\(h,text,text.Capacity\)/);
+  assert.match(SCRIPT,/\(!allowBackground&&h!=GetForegroundWindow\(\)\)/);
+  assert.throws(()=>validateArgs({...background,allowBackground:'yes'}));
+});
+
 test('UIA executor fails closed on unsupported platform, abort and malformed output', async () => {
   await assert.rejects(perform(args, { platform: 'linux' }), /Windows only/);
   const controller = new AbortController(); controller.abort();

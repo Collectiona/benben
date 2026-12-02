@@ -511,7 +511,7 @@ async function runAgent(userInput, history, voiceMode = false, onChunk = null, s
         signal, voice: voiceMode, maxTokens: CONFIG.maxTokens, maxAgentSteps:CONFIG.maxAgentSteps, historyTokenBudget: CONFIG.historyTokenBudget, modelCapabilities:CONFIG.modelCapabilities,
         prepareAction: payload=>confirmedActions.prepare(payload),
         observeDesktop: process.platform==='win32'&&process.env.JARVIS_COMPUTER_AWARENESS==='1'
-            ? scope=>require('./plugins/computer_awareness').observe(scope,{signal}) : undefined,
+            ? (scope,options={})=>require('./plugins/computer_awareness').observe(scope,{...options,signal}) : undefined,
         wantsFiles, wantsTime: requiresTimeTool(userInput), memoryQuestion: isMemoryQuestion,
         retrievalQuery: buildRetrievalQuery,
         semanticMemoryRoute: process.env.JARVIS_SEMANTIC_MEMORY === '1' ? memory.semanticMemoryRoute : undefined,

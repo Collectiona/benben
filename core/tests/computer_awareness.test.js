@@ -31,6 +31,14 @@ test('UI Automation observation is bounded, semantic and never injects input or 
  assert.throws(()=>observer.parseSnapshot(JSON.stringify({scope:'controls',windows:[{...row,controls:[{type:'Edit',name:'Sensitive',automationId:'x',patterns:[]}]}]}),'controls'));
  assert.throws(()=>observer.parseSnapshot(JSON.stringify({scope:'controls',windows:[{...row,controls:Array(61).fill(controls[0])}]}),'controls'));
 });
+test('targeted UI Automation observation accepts only a bounded server window handle',async()=>{
+ const snapshot={scope:'controls',windows:[{...row,controls:[]}],truncated:false};let decoded='';
+ const run=(_,args,__,cb)=>{decoded=Buffer.from(args.at(-1),'base64').toString('utf16le');cb(null,JSON.stringify(snapshot));};
+ assert.deepEqual(await observer.observe('controls',{platform:'win32',windowHandle:'A12',run}),snapshot);
+ assert.ok(decoded.includes("$targetHandle='A12'"));
+ await assert.rejects(observer.observe('controls',{platform:'win32',windowHandle:'A12;Write-Output bad',run}),/Invalid UI Automation window target/);
+ await assert.rejects(observer.observe('foreground',{platform:'win32',windowHandle:'A12',run}),/Invalid UI Automation window target/);
+});
 test('Windows observer uses fixed command, bounded subprocess and fails closed',async()=>{
  let invoked=0;
  const run=(exe,args,opts,cb)=>{
